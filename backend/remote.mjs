@@ -4,6 +4,8 @@ import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {confirmRetire,retireBackup} from './retire.mjs'
 import {accountEmail} from './identity.mjs'
+import {pairedViews} from './paired-views.mjs'
+import {views} from './views.mjs'
 
 const run=promisify(execFile)
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -43,26 +45,56 @@ export async function deviceProxy(d,p){
   return url
 }
 function command(p,kind,op,slot='-',expected='-',previous='-'){
-  if(!p||!['list','login','reauth','switch','retire'].includes(op))throw Error('unsupported')
+  if(!p||!['list','quota','login','reauth','switch','retire'].includes(op))throw Error('unsupported')
   const args=['python3','-I','-S','-c',program,p.node,kind,op,slot,expected,previous]
   if(p.proxy&&kind==='codex')args.push(p.proxy)
-  return ['/usr/bin/ssh',['list','retire'].includes(op)?'-T':'-tt','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5','-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-l',p.user,'-p',String(p.port),'--',p.host,args.map(quote).join(' ')]
+  return ['/usr/bin/ssh',['list','quota','retire'].includes(op)?'-T':'-tt','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5','-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-l',p.user,'-p',String(p.port),'--',p.host,args.map(quote).join(' ')]
 }
-// The host validates IPC before encoding JSON. Omit absent fields, even on a successful read.
-export function remoteAccounts(kind,rows){
+// The SSH reply is untrusted. Only bounded percentages, fixed period labels and
+// numeric reset times survive both checks. Never mirror raw CLI output to IPC.
+function readUsage(usage,checked){
+  if(!Array.isArray(usage?.windows)||usage.windows.length>8)return
+  const windows=[]
+  for(const w of usage.windows){
+    if(!Number.isFinite(w?.left)||w.left<0||w.left>100||![0,300,10080].includes(w.mins))return
+    const reset=Number.isFinite(w.reset)&&w.reset>=0&&w.reset<=8.64e12?w.reset*1000:null
+    windows.push({label:w.mins===300?'5 小时':w.mins===10080?'周':'额度',left:w.left,reset})
+  }
+  if(usage.allowed===false)return {checked,status:'empty',left:0,windows}
+  if(!windows.length)return
+  if(usage.allowed!==true)return {checked,status:'unknown',windows}
+  const left=Math.min(...windows.map(w=>w.left))
+  return {checked,status:left>0?'ready':'empty',left,windows}
+}
+const problems=['NETWORK','TIMEOUT','AUTH','CLI']
+export function remoteAccounts(kind,rows,{onlyId='',quota=false,checked=Date.now()}={}){
+  if(!Array.isArray(rows)||!rows.length||rows.length>13||onlyId&&rows.length!==1)throw Error('invalid list')
+  const ids=new Set()
   return rows.map((r,i)=>{
-    if(i?!uuid.test(r.id):r.id!==kind)throw Error('invalid remote account')
+    const primary=r.id===kind
+    if(typeof r.id!=='string'||(!primary&&!uuid.test(r.id))||ids.has(r.id)||
+      (onlyId?r.id!==onlyId:primary!==(i===0)))throw Error('invalid remote account')
+    ids.add(r.id)
     const email=accountEmail(r.email)
     const status=email?'signed':['login','missing'].includes(r.status)?r.status:'unknown'
-    const account={id:r.id,primary:!i,name:i?'备用 '+i:'远程登录',email,status,checked:Date.now()}
-    if(!email&&['NETWORK','TIMEOUT','AUTH','CLI'].includes(r.reason))account.problem=r.reason
-    if(i&&typeof r.revision==='string'&&/^[a-f0-9]{64}$/.test(r.revision))account.revision=r.revision
+    const account={id:r.id,primary,name:primary?'远程登录':onlyId?'备用账号':'备用 '+i,email,status,checked}
+    if(!email&&problems.includes(r.reason))account.problem=r.reason
+    if(!primary&&typeof r.revision==='string'&&/^[a-f0-9]{64}$/.test(r.revision))account.revision=r.revision
+    if(quota&&email){
+      const usage=readUsage(r.usage,checked)
+      if(usage)account.quota=usage
+      else account.quotaProblem=problems.includes(r.reason)?r.reason:'CLI'
+    }
     return account
   })
 }
 export async function remotePool(d,params,expected){
-  const {scope,kind,op}=params
-  if(!['codex','agy'].includes(kind)||!['quick','list','refresh','refreshOne'].includes(op))throw Error('remote read only')
+  const {scope,kind,op,id,group='gemini'}=params
+  const quota=op==='refresh'||op==='refreshOne'
+  const onlyId=op==='refreshOne'?id:''
+  if(!['codex','agy'].includes(kind)||!['quick','list','refresh','refreshOne'].includes(op)||
+    (op==='refreshOne'&&(typeof id!=='string'||id!==kind&&!uuid.test(id)))||
+    !['gemini','claude'].includes(group))throw Error('remote read only')
   const result={kind,scope:scope||'unknown',device:'远程设备',remote:true,accounts:[],notice:'无法确认当前设备，未读取本机账号。'}
   if(!scope||scope==='unknown'){result.device='未识别设备';return result}
   try{
@@ -71,10 +103,12 @@ export async function remotePool(d,params,expected){
     if(!p){result.notice='此连接不支持读取远程登录，已隔离本机账号。';return result}
     result.device=p.host
     if(kind==='codex')p.proxy=await deviceProxy(d,p)
-    const [file,...args]=command(p,kind,'list')
-    const {stdout}=await run(file,args,{timeout:76000,maxBuffer:16384})
-    result.accounts=remoteAccounts(kind,JSON.parse(stdout.trim().split('\n').at(-1)))
-    result.notice='远程 CLI 登录'
+    const [file,...args]=command(p,kind,quota?'quota':'list',onlyId||'-',quota&&kind==='agy'?group:'-')
+    // Count connection and read time against freshness, independent of the peer's clock.
+    const checked=Date.now()
+    const {stdout}=await run(file,args,{timeout:76000,maxBuffer:65536})
+    result.accounts=remoteAccounts(kind,JSON.parse(stdout.trim().split('\n').at(-1)),{quota,onlyId,checked})
+    result.notice=''
   }catch(e){result.notice=e.message==='network config'?'该设备的调度台网络设置无效，请检查本机配置。':'设备未连接或身份核对失败。未读取本机账号。'}
   return result
 }
@@ -85,8 +119,10 @@ async function terminal(d,args){
   await run('/usr/bin/open',['-a','Terminal',file])
 }
 const backupRef=a=>a.id+':'+a.revision
-export function deviceManager(d,handle,enroll,snapshots){
+const defaults=()=>({mode:'balance',group:'gemini',reserve:0})
+export function deviceManager(d,handle,enroll,snapshots=views(),settings=defaults){
   const sessions=new Map()
+  const paired=pairedViews(snapshots,settings,(req,p)=>remotePool(d,req,p),async scope=>matchPeer(await peers(d),scope))
   return async ({op,scope,kind,id,target,ticket,onlyId,viewId,preferCache,purge})=>{
     const records=await peers(d)
     const devices=[{scope:'local',label:'本机 Mac'}]
@@ -101,33 +137,31 @@ export function deviceManager(d,handle,enroll,snapshots){
     if(p===undefined||!['codex','agy'].includes(kind))throw Error('invalid target')
     for(const [k,v] of sessions)if(v.until<Date.now())sessions.delete(k)
     if(op==='snapshot'){
-      if(!id)return snapshots?.read(scope,kind,p)??null
+      if(!id)return paired.snapshot(scope,kind,p)
       const pair=snapshots?.select({scope,kind,id,viewId},p)
       if(!pair)return null
       const key=randomUUID()
-      sessions.set(key,{scope,kind,selection:id,accounts:[pair.from,pair.to],until:Date.now()+180000,
+      sessions.set(key,{scope,kind,viewId,selection:id,accounts:[pair.from,pair.to],until:Date.now()+180000,
         targets:[JSON.stringify([scope,p])]})
       return {ticket:key}
     }
     if(op==='list'){
-      if(onlyId&&(p||typeof onlyId!=='string'))throw Error('unsupported')
-      const req={scope,kind,op:p?'quick':onlyId?'refreshOne':id==='refresh'?'refresh':'list',id:onlyId}
-      req.preferCache=preferCache===true
-      const cached=p&&preferCache===true&&id!=='refresh'&&snapshots?.read(scope,kind,p)
-      if(p&&preferCache===true&&id!=='refresh'&&!cached)
-        return {kind,scope,remote:true,device:p.host,accounts:[],unread:true,ticket:'',notice:''}
-      const result=cached?{kind,scope,remote:true,device:p.host,cachedAt:cached.checked,accounts:cached.accounts,
-        notice:cached.failed?'上次读取失败，请刷新后再操作。':''}:p?await remotePool(d,req,p):await handle(req)
-      if(p&&!cached)snapshots?.remember(result,p)
-      if(cached?.failed)return {...result,ticket:'',failed:true}
-      if(!result.accounts.length)return {...result,ticket:''}
+      if(onlyId&&typeof onlyId!=='string')throw Error('unsupported')
+      const result=p?await paired.list({scope,kind,id,onlyId,viewId,preferCache},p):
+        await handle({scope,kind,op:onlyId?'refreshOne':id==='refresh'?'refresh':'list',id:onlyId,preferCache:preferCache===true})
+      if(result.failed||!result.accounts.length)return {...result,ticket:''}
       const key=randomUUID()
-      sessions.set(key,{scope,kind,accounts:result.accounts,until:Date.now()+180000,targets:devices.map(x=>JSON.stringify([x.scope,peer(x.scope)]))})
+      sessions.set(key,{scope,kind,viewId:result.viewId,accounts:result.accounts,until:Date.now()+180000,
+        targets:devices.map(x=>JSON.stringify([x.scope,peer(x.scope)]))})
       return {...result,ticket:key}
     }
     const v=sessions.get(ticket)
     sessions.delete(ticket)
     if(!v||v.until<=Date.now()||v.scope!==scope||v.kind!==kind||!v.targets.includes(JSON.stringify([scope,p])))throw Error('expired')
+    if(p){
+      const latest=snapshots.read(scope,kind,p)
+      if(!latest||latest.failed||latest.viewId!==v.viewId)throw Error('expired')
+    }
     if(v.selection&&(op!=='switch'||id!==v.selection))throw Error('expired')
     const a=v.accounts.find(x=>x.id===id)
     const main=v.accounts.find(x=>x.primary)

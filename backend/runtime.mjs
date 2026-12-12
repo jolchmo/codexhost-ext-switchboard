@@ -39,7 +39,7 @@ function limits(a,d,identityOnly) {
     p.stdin.on('error',()=>{})
     p.on('exit',()=>{clearTimeout(timer);resolve({status:'unknown'})})
     const send=(method,id,params)=>p.stdin.write(JSON.stringify({method,id,params})+'\n')
-    send('initialize',1,{clientInfo:{name:'switchboard',version:'0.9.0'}})
+    send('initialize',1,{clientInfo:{name:'switchboard',version:'0.9.1'}})
     createInterface({input:p.stdout}).on('line',line=>{
       try {
         const {id,result,error}=JSON.parse(line)

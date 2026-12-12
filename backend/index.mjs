@@ -204,7 +204,7 @@ export async function activate(ctx){
     }
     await login(item,d)
     return '请在 Mac 终端登录相同邮箱，刷新后核对。身份不匹配时无法切换。'
-  },snapshots)
+  },snapshots,kind=>({mode:state.modes[kind],reserve:state.reserve,group:state.group}))
   function enqueue(method,params){
     if(method==='pool'&&params?.scope!=='local')return remotePool(d,params)
     // Paired reads and device discovery do not mutate the local pool.

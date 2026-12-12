@@ -53,8 +53,21 @@ export function mount(root,api){
   })
   function quotaNote(row){
     const q=row?.quota
-    if(!q)return row.status==='unknown'&&row.email?'<small class="sq-quota">额度未知</small>':''
-    const old=stale(q)
+    if(!q){
+      if(!row.email)return ''
+      const hint=row.quotaProblem?'额度读取失败':row.status==='unknown'?'额度未知':data?.remote?'尚未读取额度':''
+      return hint?'<small class="sq-quota">'+hint+'</small>':''
+    }
+    const old=stale(q)||!!data?.failed
+    if(data.remote){
+      const prefix=row.quotaProblem?'读取失败 · 上次结果':old?'上次结果':q.status==='empty'?'额度耗尽':q.status==='unknown'?'可用状态未知':''
+      const periods=q.windows.map(w=>{
+        const reset=Number.isFinite(w.reset)?w.reset<=Date.now()?'到期，请刷新':
+          new Date(w.reset).toLocaleString('zh-CN',{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})+' 重置':'重置时间未知'
+        return esc((w.label==='周'?'每周':w.label)+' '+percent(w.left)+' · '+reset)
+      })
+      return `<small class="sq-quota${old?' sq-old':''}" title="额度更新于 ${esc(timestamp(q.checked))}">${[prefix,...periods].filter(Boolean).join('<br>')}</small>`
+    }
     const text=q.status==='empty'?'额度耗尽':q.windows?.map(w=>w.label+' '+percent(w.left)).join(' · ')
     if(!text)return ''
     return `<small class="sq-quota${old?' sq-old':''}" title="额度更新于 ${esc(timestamp(q.checked))}">${old?'上次 · ':q.status==='empty'?'':'剩余　'}${esc(text)}</small>`
@@ -77,17 +90,19 @@ export function mount(root,api){
     stopTimer=onExpiry(rows.map(r=>r.quota).filter(Boolean),()=>draw(message))
     const target=rows.find(a=>a.id===selected&&a.canSwitch)
     const current=rows.find(a=>a.primary)
-    const warning=target&&!data.remote?switchWarning(target,data.reserve):''
+    const warning=target?switchWarning(target,data.reserve):''
     const pool=rows.filter(a=>a.primary||a.canSwitch).map(a=>({...a,...a.quota}))
-    const picked=!data?.remote&&data?.mode&&!data.failed?choose(pool,data.mode,data.reserve):null
+    const picked=data?.mode&&!data.failed?choose(pool,data.mode,data.reserve):null
     const off=busy||data?.failed?'disabled':''
     const old=rows.some(a=>a.quota&&stale(a.quota))
+    const group=data?.remote&&kind==='agy'?(data.group==='claude'?'Claude / GPT':'Gemini'):''
     if(!message&&data?.failed)message='上次刷新未成功，已保留缓存。请刷新后再切换。'
     if(!message&&!target&&data?.remote&&rows.some(a=>!a.primary&&!a.email&&a.problem==='AUTH'))message='请在「插件 → 账号调度台」重新授权或移出失效的备用登录。'
-    if(!message&&!data)message=scope==='unknown'?'请先打开一个工作区。':'尚无缓存，点「刷新登录」读取账号。'
+    if(!message&&!data)message=scope==='unknown'?'请先打开一个工作区。':'尚无缓存，点「刷新额度」读取账号和余量。'
     panel.innerHTML=`
       <header><strong>账号 · ${esc(scope==='local'?'本机':data?.device||(scope==='unknown'?'未识别设备':'远程设备'))}</strong><button data-act="close" aria-label="关闭">×</button></header>
       <nav>${['codex','agy'].map(k=>`<button data-act="${k}" aria-pressed="${kind===k}">${k==='codex'?'Codex':'Antigravity'}</button>`).join('')}</nav>
+      ${group?`<small class="sq-group">额度组 · ${group}</small>`:''}
       ${message?`<p role="status">${esc(message)}</p>`:''}
       ${target?`<div class="sq-confirm">${switchSummary(kind,current,target,hidden)}${quotaNote(target)}</div>
         ${warning?'<p class="sq-warning">'+esc(warning)+'</p>':''}
@@ -95,10 +110,15 @@ export function mount(root,api){
         <footer><button data-act="cancel">取消</button><button class="sq-ok" data-act="apply">${data.remote?'到 Mac 终端确认':'确认切换'}</button></footer>`
       :rows.map((a,i)=>{
         const recommended=!a.primary&&a.id===picked?.id
-        return `<button class="sq-row" data-act="select" data-i="${i}" ${a.canSwitch?off:'disabled'}><span>${esc(accountName(a,hidden))}${quotaNote(a)}</span><small>${recommended?'<em>推荐</em>':''}${rowAction(a,current)}</small></button>`
+        const row=`<button class="sq-row" data-act="select" data-i="${i}" ${a.canSwitch?off:'disabled'}><span>${esc(accountName(a,hidden))}${quotaNote(a)}</span><small>${recommended?'<em>推荐</em>':''}${rowAction(a,current)}</small></button>`
+        if(!data.remote||!a.email)return row
+        const label='刷新 '+accountName(a,hidden)+' 的额度'
+        return `<div class="sq-item">${row}<button class="sq-one" data-act="quotaOne" data-i="${i}" title="${esc(label)}" aria-label="${esc(label)}" ${off}>
+          <svg aria-hidden="true" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v5h-5M4 19v-5h5M4.6 9A8 8 0 0 1 18 6.7l2 2.5M19.4 15A8 8 0 0 1 6 17.3l-2-2.5"/></svg>
+        </button></div>`
       }).join('')}
       ${scope!=='unknown'&&!target?`<footer><small class="sq-time">${data?'缓存 · '+esc(timestamp(data.checked)):'暂未更新'}${old?'<br>额度已过期':''}</small><div>
-        ${scope==='local'?`<button data-act="quota" ${busy?'disabled':''}>刷新额度</button>`:''}<button data-act="reload" ${busy?'disabled':''}>刷新登录</button>
+        <button data-act="quota" ${busy?'disabled':''}>刷新额度</button><button data-act="reload" ${busy?'disabled':''}>刷新登录</button>
       </div></footer>`:''}
       ${!target?position.render():''}`
     panel.setAttribute('aria-busy',String(!!busy))
@@ -139,12 +159,12 @@ export function mount(root,api){
       if(remote)return {notice:await invokeTask(api,'devices',{...params,op:'switch',id:target.id,ticket:approval.ticket})}
       return invokeTask(api,'pool',{...params,op:'quickSwitch',id:target.id,value:approval.ticket})
     }
-    if(remote)return invokeTask(api,'devices',{...params,op:'list'})
+    if(remote)return invokeTask(api,'devices',{...params,op:'list',id:action==='quota'?'quota':'refresh',preferCache:false})
     return invokeTask(api,'pool',{...params,op:action==='quota'?'quickRefresh':'quick'})
   }
-  async function load(action,target){
+  async function load(action,target,onlyId){
     if(busy||scope==='unknown'||context.read()!==scope||panel.hidden)return
-    const id=++seq,k=key(),params={scope,kind}
+    const id=++seq,k=key(),params={scope,kind,...(onlyId?{onlyId,viewId:data.viewId}:{})}
     selected='';busy=action
     panel.inert=!!target
     draw(target?'正在核对登录并切换…':action==='quota'?'正在刷新额度…':'正在刷新登录…')
@@ -153,8 +173,9 @@ export function mount(root,api){
     try{
       const result=await job
       if(result.changed)changed(params.kind,wrap)
+      else if(params.scope!=='local')changed(params.kind,wrap,'remoteView')
       else if(action==='quota')changed(params.kind,wrap,'quota')
-      else changed(params.kind,wrap,params.scope==='local'?'view':'remoteView')
+      else changed(params.kind,wrap,'view')
       if(id!==seq)return
       const latest=await snapshot(params)
       if(id!==seq)return
@@ -163,7 +184,7 @@ export function mount(root,api){
         lastSwitch={viewId:data.viewId,id:target.id}
       cache.set(k,data)
       busy=''
-      draw(target||!result.accounts?.length?result.notice:'')
+      draw(target||result.failed||!result.accounts?.length?result.notice:'')
     }catch(error){
       if(id!==seq)return
       if(data){data={...data,failed:true};cache.set(k,data)}
@@ -199,6 +220,7 @@ export function mount(root,api){
     if(act==='close')return close(true)
     if(act==='codex'||act==='agy'){if(kind===act)return;kind=act;store('quickKind',kind);return show()}
     if(act==='reload'||act==='quota')return load(act)
+    if(act==='quotaOne')return load('quota',null,data.accounts[Number(b.dataset.i)].id)
     if(act==='select'){selected=data.accounts[Number(b.dataset.i)].id;draw();return}
     if(act==='cancel'){selected='';draw();return}
     if(act==='apply'){
@@ -209,11 +231,11 @@ export function mount(root,api){
   window.addEventListener('pointerdown',e=>{if(!panel.hidden&&!e.composedPath().includes(trigger)&&!e.composedPath().includes(wrap)&&!e.composedPath().includes(root.getRootNode().host))close()},{...opts,capture:true})
   window.addEventListener('keydown',e=>{if(!panel.hidden&&e.key==='Escape')close(true)},opts)
   const unlisten=listen(wrap,(changedKind,reason)=>{
-    if((reason==='remoteView')!==(scope!=='local'))return
+    if(reason!=='policy'&&(reason==='remoteView')!==(scope!=='local'))return
     if(changedKind)cache.delete(JSON.stringify([scope,changedKind]))
     else cache.clear()
     if(panel.hidden||changedKind&&changedKind!==kind)return
-    if(reason==='view'||reason==='remoteView'){
+    if(reason==='view'||reason==='remoteView'||reason==='policy'){
       if(!busy&&!selected)show()
     }else close()
   },value=>{hidden=value;if(busy==='switch')draw('正在核对登录并切换…');else close()})

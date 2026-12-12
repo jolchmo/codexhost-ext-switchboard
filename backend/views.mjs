@@ -29,15 +29,21 @@ export function views(){
         online:!!a.online,pending:!!a.pending,paused:!!a.paused,status:a.status,
         canSwitch:peer?!!(a.email&&primary&&!a.primary&&a.email.toLowerCase()!==primary.toLowerCase()):!!a.ticket}
       if(a.problem)row.problem=a.problem
+      if(peer&&Number.isFinite(a.checked))row.checked=a.checked
+      if(peer&&a.quotaProblem)row.quotaProblem=a.quotaProblem
       if(peer&&!a.primary&&a.revision)row.revision=a.revision
       if(Number.isFinite(a.last))row.last=a.last
       if(a.quota)row.quota=structuredClone(a.quota)
       else if(a.email&&['ready','empty'].includes(a.status)&&Number.isFinite(a.checked))
         row.quota={checked:a.checked,status:a.status,left:a.left,windows:structuredClone(a.windows||[])}
-      else if(!peer&&a.status==='signed'&&a.email){
+      else if(a.status==='signed'&&a.email&&(kind!=='agy'||previous?.group===result.group)){
         // A login-only refresh must not erase historical quota for the same identity.
         const prior=previous?.accounts.find(b=>b.id===a.id&&b.email===a.email)
-        if(prior?.quota)row.quota=prior.quota
+        if(prior?.quota){
+          const failed=a.quotaProblem||previous.failed||peer&&prior.revision!==a.revision
+          row.quota=failed?{...prior.quota,invalidated:true}:prior.quota
+        }
+        if(!row.quotaProblem&&prior?.quotaProblem)row.quotaProblem=prior.quotaProblem
       }
       return row
     })
@@ -50,6 +56,7 @@ export function views(){
     })
     const view={scope,kind,remote:!!peer,device:peer?.host||'本机',accounts:rows,checked,
       mode:result.mode||'manual',reserve:result.reserve??0,viewId:same?previous.viewId:randomUUID()}
+    if(result.group)view.group=result.group
     entries.set(key(scope,kind),{view,peer:binding(peer)})
   }
   function select({scope,kind,id,viewId},peer=null){

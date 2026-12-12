@@ -37,7 +37,7 @@ cwd=Path("${cwd}")
 args=shlex.split(sys.argv[-1])
 assert sys.argv[-2]=='machine.invalid' and 'StrictHostKeyChecking=yes' in sys.argv
 assert args[:4]==['python3','-I','-S','-c'] and args[4]==(cwd/'checked-program').read_text()
-assert args[5:7]==['${node}','codex'] and args[7] in ('list','reauth','retire')
+assert args[5:7]==['${node}','codex'] and args[7] in ('list','quota','reauth','retire')
 assert sys.argv[1]==('-tt' if args[7]=='reauth' else '-T')
 with open('${home}/ssh-starts','a') as log: print(args[7],file=log)
 os.chdir('${target}')
@@ -52,12 +52,22 @@ if(process.argv[2]==='login'&&process.argv[3]==='--device-auth'){
   process.exit(0)
 }
 if(process.argv[2]!=='app-server')process.exit(4)
+fs.appendFileSync('${home}/remote-cli-starts',file+'\\n')
 const raw=fs.readFileSync(file,'utf8')
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
-  const {method,id}=JSON.parse(line)
+  const {method,id,params}=JSON.parse(line)
   if(!id)return
   if(method==='initialize')return console.log(JSON.stringify({id,result:{}}))
-  if(method!=='account/read')process.exit(5)
+  if(method==='account/rateLimits/read'){
+    if(!params.excludeResetCreditDetails)process.exit(6)
+    const main=process.env.HOME==='${target}'
+    fs.appendFileSync('${home}/quota-starts',(main?'main':'backup')+'\\n')
+    const resetsAt=Math.floor(Date.now()/1000)+4000
+    const bucket={primary:{usedPercent:main?76:17,windowDurationMins:300,resetsAt},
+      secondary:{usedPercent:main?62:33,windowDurationMins:10080,resetsAt:resetsAt+86400},credits:{balance:'never-return-this'}}
+    return console.log(JSON.stringify({id,result:{rateLimitsByLimitId:{codex:bucket},ordinaryUsageAllowed:true,token:'ignored-secret'}}))
+  }
+  if(method!=='account/read'||params.refreshToken!==false)process.exit(5)
   if(raw==='expired')return console.log(JSON.stringify({id,error:{message:'refresh token revoked'}}))
   const email=JSON.parse(Buffer.from(JSON.parse(raw).tokens.id_token.split('.')[1],'base64url')).email
   console.log(JSON.stringify({id,result:{account:{email}}}))

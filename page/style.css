@@ -109,7 +109,7 @@
 .sb .sb-board .sb-table{background:var(--paper);border:1px solid var(--edge);border-radius:14px}
 .sb .sb-entry{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.38fr) 128px;gap:16px 28px;padding:20px 22px;align-items:center}
 .sb .sb-entry+.sb-entry{border-top:1px solid var(--rule)}
-.sb .sb-remote .sb-entry{grid-template-columns:minmax(0,1fr) auto}
+.sb .sb-policy{font-size:12px;color:var(--muted);line-height:1.6}
 .sb .sb-entry>*{min-width:0}
 .sb .sb-who{display:flex;align-items:flex-start;gap:12px}
 .sb .sb-who>div{flex:1;min-width:0;container:account / inline-size}
@@ -148,7 +148,7 @@
 .sb .sb-row-actions{display:flex;align-items:flex-end;flex-direction:column;gap:6px}
 .sb .sb-row-actions button{min-width:112px;font-size:13px}
 .sb .sb-row-actions .sb-link{padding:3px 5px;font-size:12px}
-.sb .sb-backup-actions{flex-direction:row;align-items:center;flex-wrap:wrap;gap:8px}
+.sb .sb-backup-actions{flex-wrap:wrap;gap:5px}
 .sb .sb-backup-actions button{min-width:0}
 .sb .sb-retire:hover:not(:disabled){color:var(--danger)}
 .sb .sb-auth{color:color-mix(in srgb,#cd8616 70%,var(--ink));background:color-mix(in srgb,#e6a035 13%,transparent)}

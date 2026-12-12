@@ -2,6 +2,7 @@
 export const maxAge = 60_000
 
 export function expiresAt(row) {
+  if (row.invalidated) return 0
   let end = Number.isFinite(row.checked) ? row.checked + maxAge : Infinity
   for (const window of row.windows ?? []) {
     if (Number.isFinite(window.reset)) end = Math.min(end, window.reset)

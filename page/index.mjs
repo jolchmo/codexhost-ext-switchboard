@@ -96,7 +96,7 @@ export function mount(root,api){
     }else el.prepend(msg)
     try{
       const result=await invokeTask(api,'pool',{scope:'local',kind,op,id:id??'',value:value??'',preferCache:op==='list'})
-      if(result.changed)changed(op==='reserve'?null:requestedKind,el)
+      if(result.changed)changed(op==='reserve'?null:requestedKind,el,['mode','group','reserve'].includes(op)?'policy':'account')
       else changed(requestedKind,el,'view')
       if(closed||version!==seq)return
       data=result
@@ -175,8 +175,9 @@ export function mount(root,api){
   el.onchange=e=>{if(!managing&&e.target.tagName==='SELECT'){const op=e.target.dataset.op;call(op,'',op==='reserve'?Number(e.target.value):e.target.value)}}
   el.onsubmit=e=>{e.preventDefault();const v=el.querySelector('input').value.trim();if(!v)return;const {id}=form;form=null;call(id?'rename':'add',id,v)}
   const unlisten=listen(el,(changedKind,reason)=>{
-    if(reason==='view'||reason==='remoteView')return
+    if(reason==='view')return
     if(managing)return board?.changed(changedKind,reason)
+    if(reason==='remoteView')return
     if(reason==='quota'&&(form||busy||confirmId))return
     if(changedKind&&changedKind!==kind)return
     confirmId=null;form=null

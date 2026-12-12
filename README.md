@@ -1,8 +1,8 @@
 # 账号调度台 · Account Switchboard
 
-在 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 里比较 Codex 和 Antigravity 账号的剩余额度，确认后切换，也可以切回原账号。适用于 **macOS 主机**，支持在已配对设备上独立登录。
+在 [CodexHost](https://github.com/BytePioneer-AI/codex-host) 里比较本机和配对设备上 Codex 与 Antigravity 账号的剩余额度，确认后切换，也可以切回原账号。适用于 **macOS 主机**，支持在已配对设备上独立登录。
 
-[下载 0.9.0 安装包](https://github.com/jolchmo/codexhost-ext-switchboard/releases/download/v0.9.0/account-switchboard.zip) · [权限与数据说明](SECURITY.md) · [版本记录](CHANGELOG.md) · [MIT](LICENSE)
+[下载 0.9.1 安装包](https://github.com/jolchmo/codexhost-ext-switchboard/releases/download/v0.9.1/account-switchboard.zip) · [权限与数据说明](SECURITY.md) · [版本记录](CHANGELOG.md) · [MIT](LICENSE)
 
 ![演示账号的额度比较和推荐](assets/preview.png)
 
@@ -38,9 +38,14 @@
 
 ## 已配对设备
 
-使用 CodexHost 中已经启用的密钥 SSH 配对。Mac 需要能验证目标主机密钥。目标设备需要 Python 3、对应 CLI、标准的 `~/.codexhost` 数据目录和与配对记录一致的设备身份。
+使用 CodexHost 中已经启用的密钥 SSH 配对。Mac 需要能验证目标主机密钥。目标设备需要 Python 3（建议 3.8 或更高版本）、对应 CLI、标准的 `~/.codexhost` 数据目录和与配对记录一致的设备身份。
 
-- 选择设备后点「刷新登录」读取该设备的账号。远端仅显示登录状态。额度和推荐仅在本机提供。
+![配对设备上的剩余额度与推荐，使用演示账号](assets/preview-remote.png)
+
+- 选择设备后点「刷新额度」，或在远程工作区打开快捷面板再点「刷新额度」。一次查询会核对登录，并按官方 CLI 提供的周期显示剩余百分比和重置时间。重置时间按浏览器所在时区显示。这里只显示用量限制，不提供账单金额。
+- 点主页账号下的更新时间或快捷面板该账号右侧的刷新图标，只查询这一个账号。「刷新登录」仅核对身份，保留同一账号已有的额度时间。打开面板、切换工作区或额度过期时均不会自动连接 SSH。
+- 推荐只比较所选设备的当前账号与可切换的备用账号。各设备共用「本机管理」里的推荐方式、保留线和 Antigravity 额度组。按顺序推荐时，配对设备优先当前账号，然后按备用编号选择。可用状态未知、读取失败或额度过期的账号不参与推荐。
+- 查询失败时保留能确认归属的历史结果。请检查目标设备上相应的官方 CLI、登录和网络，再点「刷新额度」。如果提示登录变化，先刷新整台设备。
 - 从账号行选择「添加到其他设备」，选定目标并独立授权相同邮箱。也可以在目标设备页直接添加账号。插件不发送登录文件。需要时请在官方账户中允许设备码登录。
 - 「待授权」表示无法确认该备用登录。点「重新授权」，核对设备和备用编号，在终端完成登录后刷新。验证通过才会更新所选备用位置，其他登录保持不变。
 - 远端切换需要在终端输入 `YES`。完成后点「刷新登录」。回执不确定时先核对当前登录，避免重复操作。
@@ -66,8 +71,8 @@ npm run test:host
 
 构建产物为 `dist/account-switchboard.zip`。前端测试需要 Chrome，宿主测试需要已安装 CodexHost CLI 的 Mac。测试程序使用临时 HOME、演示账号和模拟配对设备。通过 `PREVIOUS_ZIP` 可指定旧版安装包验证升级与回退。`npm run preview` 仅从演示数据生成截图。
 
-0.9.0 已在 macOS 的 CodexHost Web 0.44.1 和 0.44.2 隔离实例上验证。桌面端、真实远程网络和第三方授权服务未纳入这次自动化验证。
+0.9.1 已在 macOS 的 CodexHost Web 0.44.1 和 0.44.2 隔离实例上验证。桌面端、真实远程网络和第三方授权服务未纳入这次自动化验证。
 
 ## English
 
-Account Switchboard is a community extension for a macOS CodexHost host. Compare cached Codex and Antigravity quotas, sign in separately on each device, and confirm account changes. Import the release ZIP and use Refresh to query the installed CLI. File-based sign-ins only. The backend runs local commands and can use existing key-based SSH pairings. Review [permissions and data handling](SECURITY.md) before enabling it.
+Account Switchboard is a community extension for a macOS CodexHost host. Compare cached Codex and Antigravity quotas on your Mac or a selected paired device, sign in separately on each device, and confirm account changes. Import the release ZIP and choose Refresh quotas to query the CLI on the selected device. Refresh sign-ins checks identities only. No quota polling occurs in the background. File-based sign-ins only. The backend runs local commands and can use existing key-based SSH pairings. Review [permissions and data handling](SECURITY.md) before enabling it.

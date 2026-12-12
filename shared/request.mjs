@@ -1,5 +1,5 @@
 const reasons={
-  platform:'账号调度台 0.9.0 需要 macOS 主机。请在 Mac 上运行 CodexHost。',
+  platform:'账号调度台 0.9.1 需要 macOS 主机。请在 Mac 上运行 CodexHost。',
   expired:'操作已过期或插件刚刚重载，请刷新账号列表后重试。',
   invalid:'请求格式无效，请重新打开调度台。',
   busy:'正在处理其他操作，请稍后重试。',

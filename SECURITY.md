@@ -12,10 +12,11 @@
 | 刷新登录或额度 | 本机按账号调用 `codex login status`、`codex app-server` 或 `agy login --status`、`agy usage --json`。确认切换时也会重新读取身份。 | [runtime](backend/runtime.mjs) · [router](backend/router.mjs) |
 | 添加或重新登录 | 创建独立目录，使用 `/usr/bin/open` 在 Mac Terminal 打开限定的登录命令，由用户完成官方授权。启动文件仅本人可执行，启动时自行移除。 | [runtime](backend/runtime.mjs) |
 | 本机切换 | 核对一次性凭据、双方邮箱、文件类型、所有权、权限与设备号。通过系统 Python 调用 macOS 的 `renamex_np(RENAME_SWAP)`，交换两个登录文件，随后核对双方登录。 | [default](backend/default.mjs) · [identity](backend/identity.mjs) |
-| 配对设备操作 | `/usr/bin/ssh` 连接已有密钥配对，严格校验主机密钥，关闭代理和端口转发。目标端 Python 验证节点身份后完成所选操作。 | [remote](backend/remote.mjs) · [device program](backend/device-program.mjs) |
+| 配对设备操作 | `/usr/bin/ssh` 连接已有密钥配对，严格校验主机密钥，关闭 SSH 认证代理转发和端口转发。目标端 Python 验证节点身份后完成所选操作。 | [remote](backend/remote.mjs) · [device program](backend/device-program.mjs) |
+| 刷新配对设备额度 | 选定设备上的 `codex app-server` 先读身份，再调用 `account/rateLimits/read`。Antigravity 使用 `agy login --status` 和 `agy usage --json`。单账号刷新仅在目标账号的 HOME 下调用 CLI。 | [device program](backend/device-program.mjs) · [paired views](backend/paired-views.mjs) |
 | 移出远端备用账号 | `/usr/bin/osascript` 在 Mac 显示确认框，默认取消。确认后只停用对应列表标记，保留登录文件。 | [retire](backend/retire.mjs) |
 
-每台设备独立授权。远端 Codex 使用设备码登录，Antigravity 使用无浏览器登录。需要在目标端核对所选账号时会传递邮箱的 SHA-256 摘要。SSH 读回账号邮箱、状态和备用位置的校验信息。远端切换必须在终端确认，脚本仅交换目标机器上的文件。
+每台设备独立授权。远端 Codex 使用设备码登录，Antigravity 使用无浏览器登录。需要在目标端核对所选账号时会传递邮箱的 SHA-256 摘要。SSH 读回账号邮箱、状态和备用位置的校验信息。点击「刷新额度」时还会返回各周期的剩余百分比、重置时间及可用状态。原始 CLI 响应、登录凭据、点数明细和账单信息不会随额度查询回传。调度台在目标端和 Mac 端分别检查字段，按配对身份、工具和账号区分内存缓存。远端切换必须在终端确认，脚本仅交换目标机器上的文件。
 
 官方 CLI 可能连接其服务提供方。插件没有遥测、独立网络服务或第三方登录同步服务。它不会扫描其他账号管理器，不提供上传登录文件、跨设备传送登录文件、永久删除已有备用登录或控制共享宿主进程的功能。若保留了早期的旧实例，插件只检查其运行状态以阻止冲突操作。
 

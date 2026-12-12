@@ -1,4 +1,4 @@
-// Runs on the selected machine. Only public identity summaries go back over SSH.
+// Runs on the selected machine. Only validated identity and quota summaries go back over SSH.
 export const program=String.raw`
 import os,sys,json,hashlib,subprocess,time,re,stat,ctypes,fcntl,uuid,shutil
 from pathlib import Path
@@ -6,7 +6,7 @@ os.umask(0o077)
 home=Path.home().resolve()
 node,kind,op,slot,expected,previous=sys.argv[1:7]
 proxy=sys.argv[7] if len(sys.argv)>7 else ''
-if op not in ('list','login','switch','reauth','retire') or kind not in ('codex','agy'): sys.exit(2)
+if op not in ('list','quota','login','switch','reauth','retire') or kind not in ('codex','agy'): sys.exit(2)
 repair=op=='reauth'
 reply=op=='retire'
 def abort(code,message):
@@ -43,14 +43,53 @@ def env(h):
         for key in ['http_proxy','https_proxy','all_proxy','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY']: values[key]=proxy
         values.update(no_proxy='localhost,127.0.0.1,::1',NO_PROXY='localhost,127.0.0.1,::1')
     return values
-def lookup(h):
+def number(x,maximum):
+    return type(x) in (int,float) and 0<=x<=maximum
+def codex_usage(result):
+    # Discard all unneeded CLI fields on the device, including credits and identifiers.
+    bucket=(result.get('rateLimitsByLimitId') or {}).get('codex')
+    if bucket is None: bucket=result.get('rateLimits') or {}
+    allowed=result.get('ordinaryUsageAllowed')
+    if bucket.get('spendControlReached') or bucket.get('rateLimitReachedType'): allowed=False
+    windows=[]
+    for key in ('primary','secondary'):
+        w=bucket.get(key) or {}
+        if not number(w.get('usedPercent'),100): continue
+        mins=w.get('windowDurationMins')
+        reset=w.get('resetsAt')
+        windows.append(dict(mins=mins if mins in (300,10080) else 0,left=100-w['usedPercent'],reset=reset if number(reset,8640000000000) else None))
+    return dict(allowed=allowed if type(allowed)==bool else None,windows=windows)
+def agy_usage(result):
+    from datetime import datetime
+    pattern=r'^gemini' if expected=='gemini' else r'claude|gpt'
+    groups=result['command']['data']['groups']
+    group=next(g for g in groups if re.search(pattern,g['name'],re.I))
+    windows=[]
+    for w in group['buckets']:
+        if not number(w.get('remaining_fraction'),1): continue
+        mins={'weekly':10080,'5h':300,'five_hour':300}.get(w.get('window'),0)
+        reset=None
+        try:
+            dt=datetime.fromisoformat(w['reset_time'].replace('Z','+00:00'))
+            if dt.tzinfo: reset=dt.timestamp()
+        except (ValueError,TypeError,KeyError,AttributeError,OverflowError,OSError): pass
+        windows.append(dict(mins=mins,left=w['remaining_fraction']*100,reset=reset))
+    if len(windows)>8: raise ProbeError('CLI')
+    return dict(allowed=True,windows=windows)
+def lookup(h,item=None):
     if h.resolve()!=h: raise ValueError()
     args=dict(env=env(h),cwd=h,text=True,stderr=subprocess.PIPE,stdout=subprocess.PIPE,timeout=7)
     if kind=='agy':
         r=subprocess.run(['agy','login','--status'],**args)
         m=re.search(r'Signed in as\s+([^\s]+@[^\s]+)\s+\(Google OAuth\)',r.stdout+'\n'+r.stderr)
-        return m.group(1) if m else ''
-    msgs=[dict(method='initialize',id=1,params=dict(clientInfo=dict(name='switchboard',version='0.9.0'))),dict(method='initialized'),dict(method='account/read',id=2,params=dict(refreshToken=False))]
+        email=m.group(1) if m else ''
+        if email and item is not None:
+            item['email']=email
+            r=subprocess.run(['agy','usage','--json'],**args)
+            if r.returncode: raise ProbeError('CLI')
+            item['usage']=agy_usage(json.loads(r.stdout))
+        return email
+    msgs=[dict(method='initialize',id=1,params=dict(clientInfo=dict(name='switchboard',version='0.9.1'))),dict(method='initialized'),dict(method='account/read',id=2,params=dict(refreshToken=False))]
     import select
     del args['timeout']
     args.update(stderr=subprocess.DEVNULL,text=False,bufsize=0)
@@ -59,6 +98,7 @@ def lookup(h):
         def send(msg):
             p.stdin.write((json.dumps(msg)+'\n').encode())
         send(msgs[0])
+        waiting=1
         # read(2) and select share the same buffer. A notification and the account
         # reply frequently arrive in one packet during workspace discovery.
         end=time.monotonic()+22
@@ -74,7 +114,7 @@ def lookup(h):
                 if not line.strip(): continue
                 try: m=json.loads(line)
                 except ValueError: continue
-                if m.get('id') not in (1,2): continue
+                if m.get('id')!=waiting or 'method' in m: continue
                 if m.get('error'):
                     message=str(m['error'].get('message','')).lower()
                     if re.search(r'workspace routing|discovery timed out|network|connect|request timed out',message): raise ProbeError('NETWORK')
@@ -83,9 +123,17 @@ def lookup(h):
                 if m.get('id')==1:
                     send(msgs[1])
                     send(msgs[2])
+                    waiting=2
                 if m.get('id')==2:
                     if 'account' not in m.get('result',{}): raise ProbeError('CLI')
-                    return (m['result']['account'] or {}).get('email') or ''
+                    email=(m['result']['account'] or {}).get('email') or ''
+                    if not email or item is None: return email
+                    item['email']=email
+                    send(dict(method='account/rateLimits/read',id=3,params=dict(excludeResetCreditDetails=True)))
+                    waiting=3
+                if m.get('id')==3:
+                    item['usage']=codex_usage(m['result'])
+                    return item['email']
         raise ProbeError('TIMEOUT')
     finally:
         p.stdin.close()
@@ -127,19 +175,32 @@ def has_account(identity,skip=None):
             raise
     with ThreadPoolExecutor(max_workers=6) as pool:
         return identity in list(pool.map(check,[home]+[h for h in profiles() if h!=skip]))
-if op=='list':
+if op in ('list','quota'):
+    targets=[home]+profiles()[:12]
+    if op=='quota':
+        if expected not in (('gemini','claude') if kind=='agy' else ('-',)): sys.exit(2)
+        if slot!='-':
+            targets=[h for h in targets if (kind if h==home else h.name)==slot]
+            if len(targets)!=1: sys.exit(2)
     def row(h):
         item=dict(id=kind if h==home else h.name,status='unknown')
         try:
-            item['email']=lookup(h)
+            item['email']=lookup(h,item if op=='quota' else None)
             item['status']='signed' if item['email'] else 'login'
         except FileNotFoundError: item['status']='missing'
+        except subprocess.TimeoutExpired: item['reason']='TIMEOUT'
         except ProbeError as e: item['reason']=str(e)
-        except Exception: pass
+        except Exception: item['reason']='CLI'
+        if item.get('email'):
+            email=item['email']
+            if isinstance(email,str) and len(email)<=254 and re.fullmatch(r'[^\s<>@]+@[^\s<>@]+\.[^\s<>@]+',email):
+                item['status']='signed'
+            else:
+                item=dict(id=item['id'],status='unknown',reason='CLI')
         if h!=home: item['revision']=revision(h)
         return item
     with ThreadPoolExecutor(max_workers=5) as pool:
-        print(json.dumps(list(pool.map(row,[home]+profiles()[:12]))))
+        print(json.dumps(list(pool.map(row,targets)),allow_nan=False))
     sys.exit(0)
 if str(uuid.UUID(slot))!=slot: sys.exit(2)
 base.mkdir(parents=True,exist_ok=True,mode=0o700)

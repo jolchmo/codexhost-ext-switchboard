@@ -20,13 +20,25 @@ try{
     },theme)
     await page.locator('.sb').screenshot({path:theme==='dark'?'assets/preview-dark.png':'assets/preview.png'})
   }
+  const remote=await openFixture(context,{fixedTime:Date.parse('2026-12-12T11:35:03Z')})
+  await remote.page.evaluate(()=>{
+    document.querySelector('aside').hidden=true
+    document.body.style.background='#fff'
+    fixture.backups=[{id:'one',name:'备用 1',email:'studio@example.com',revision:'a'.repeat(64)},
+      {id:'two',name:'备用 2',email:'backup@example.com',revision:'b'.repeat(64)}]
+    fixture.setScope('remote-peer:demo')
+  })
+  await remote.page.locator('.sb-head [data-device=quota]').click()
+  await remote.page.locator('.sb-pick').waitFor()
+  await remote.page.mouse.move(0,0)
+  await remote.page.locator('.sb').screenshot({path:'assets/preview-remote.png'})
   const quick=await browser.newContext({viewport:{width:460,height:620},deviceScaleFactor:2,timezoneId:'Asia/Shanghai'})
   const picker=await openFixture(quick,{fixedTime:Date.parse('2026-12-12T11:35:03Z')})
   await picker.page.evaluate(()=>{document.querySelector('main').hidden=true})
   await picker.page.locator('.sq-trigger').click()
   await picker.page.locator('.sq-row').nth(2).waitFor()
   await picker.page.locator('.sq-panel').screenshot({path:'assets/preview-panel.png'})
-  if(errors.length||picker.errors.length)throw Error('Unable to render demo')
+  if(errors.length||picker.errors.length||remote.errors.length)throw Error('Unable to render demo')
   // A transparent, neutral mark also works in the host's 16px plugin tabs.
   const icons=await browser.newContext({viewport:{width:1060,height:900},deviceScaleFactor:4})
   const {page:icon}=await openFixture(icons)

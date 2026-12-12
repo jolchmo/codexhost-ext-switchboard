@@ -39,7 +39,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
       switch:`${runningNote} 共用此设备登录的应用也会受影响，原账号保留为备用。`,
       add:'在 Mac 终端独立登录目标设备。完成后点「刷新」核对备用账号，当前登录保持不变。'
     }
-    const caution=op==='switch'&&local?switchWarning(a,data.reserve):''
+    const caution=op==='switch'?switchWarning(a,data.reserve):''
     return `<div class="sb-review" role="region" aria-label="${titles[op]}"><section><h3>${titles[op]}</h3>${button('cancel','取消')}</section>
     <small>${label(scope)} · ${tool()}${link?' · '+name(a):''}</small>
     ${link?`<label>目标设备 <select aria-label="目标设备"><option value="">请选择…</option>${list.filter(x=>x.scope!==scope).map(x=>`<option value="${esc(x.scope)}" ${target===x.scope?'selected':''}>${label(x.scope)}</option>`).join('')}</select></label>
@@ -61,7 +61,8 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
       <div class="sb-advice"><div class="sb-ring" aria-hidden="true">${indicator}</div>
         <div><strong>${heading}</strong><small>${esc(reason)}</small></div></div>
       <div class="sb-suggestion-actions">
-        ${button('strategy',settings,'','sb-adjust','调整策略，'+group+meta)}
+        ${data.remote?`<span class="sb-policy" title="在本机管理中调整所有设备的推荐策略">${group}${esc(meta)}</span>`:
+          button('strategy',settings,'','sb-adjust','调整策略，'+group+meta)}
         ${picked&&!picked.primary?button('suggested','切换到推荐账号',picked.id,'primary'):''}
       </div>
     </section>`
@@ -87,7 +88,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     const local=scope==='local',current=rows.find(a=>a.primary)
     const unread=!!data?.unread||!!(local&&rows.length&&rows.every(a=>a.status==='unread'))
     const needMain=local&&current&&!current.email&&['missing','login'].includes(current.status)
-    const info=local&&rows.length&&!failed&&!unread&&!needMain?summary(data):null
+    const info=rows.length&&!failed&&!unread&&!needMain&&(local||ticket||busy)?summary(data):null
     if(info)stopTimer=onExpiry(rows,draw)
     const tab=(k,t)=>button('kind',t,k,kind===k?'selected':'')
     const usage=quotaColumns(rows)
@@ -103,8 +104,8 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
       const extra=[alias,a.plan?.toUpperCase(),status,blocked,a.paused&&!a.pending?'暂停推荐':'',backup&&!a.revision?'请刷新后管理备用登录':''].filter(Boolean)
       const time=a.checked?new Date(a.checked).toLocaleTimeString('zh-CN',{hour12:false}):''
       const updating=busy==='refresh'&&(!refreshing||refreshing===a.id)
-      const refresh=local&&!a.pending?`<button type="button" data-device="refreshOne" data-id="${esc(a.id)}"
-        aria-label="刷新 ${name(a)} 的额度" class="sb-refresh" title="仅刷新此账号的额度">${icon('refresh',12)}${updating?'刷新中…':time?esc(time)+' 更新':'刷新额度'}</button>`:''
+      const refresh=(local&&!a.pending||!local&&a.email&&!failed&&!!(ticket||busy))?`<button type="button" data-device="refreshOne" data-id="${esc(a.id)}"
+        aria-label="刷新 ${name(a)} 的额度" class="sb-refresh" title="仅刷新此账号的额度">${icon('refresh',12)}${updating?(!local&&busyOp==='login'?'核对登录…':'刷新中…'):time?esc(time)+' 更新':'刷新额度'}</button>`:''
       const monogram=hidden||!a.email?icon('profile',19):esc(a.email.slice(0,1).toUpperCase())
       return `<div class="sb-entry ${a.primary?'live':''} ${updating?'updating':''}" aria-busy="${updating}">
         <div class="sb-who">
@@ -115,7 +116,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
             <small>${extra.map(esc).join(' · ')}</small>${refresh}
           </div>
         </div>
-        ${local?`<div class="sb-usage ${stale(a)||failed?'sb-old':''}">${usage(a)}</div>`:''}
+        <div class="sb-usage ${stale(a)||failed?'sb-old':''}">${usage(a)}</div>
         <div class="sb-row-actions ${backup?'sb-backup-actions':''}">
           ${canSwitch?button('switch',switchLabel,a.id):''}
           ${local&&!a.email&&a.status!=='unread'?button('manage','管理登录',a.id):''}
@@ -136,9 +137,12 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     const identity=local?'本机账号':label(scope)
     const accountCount=rows.length?`<span class="sb-count" aria-label="${rows.length} 个账号">${rows.length}</span>`:''
     const tabs=`<div class="sb-tabs" role="group" aria-label="选择工具">${tab('codex','Codex')}${tab('agy','Antigravity')}</div>`
+    const reading=busy==='refresh'&&!refreshing
     const tools=`<div class="sb-tools">
       ${toolButton('privacy',hidden?'eye':'hide',hidden?'显示邮箱':'隐藏邮箱')}
-      ${toolButton('refresh','refresh',busy==='refresh'&&!refreshing?'正在刷新…':'刷新')}
+      ${!local&&unread?'':!local&&scope!=='unknown'?toolButton('refresh','profile',reading&&busyOp==='login'?'核对中…':'刷新登录')+
+        toolButton('quota','refresh',reading&&busyOp==='quota'?'刷新中…':'刷新额度'):
+        toolButton('refresh','refresh',reading?'正在刷新…':'刷新')}
     </div>`
     const follow=pendingDevice&&list.some(d=>d.scope===pendingDevice)
       ?button('checkTarget','完成后核对 '+esc(shortDeviceName(list.find(d=>d.scope===pendingDevice))),pendingDevice):''
@@ -168,9 +172,10 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
               <small>请在 Mac 上通过官方 ${tool()} CLI 完成登录，再点「刷新」核对当前账号。</small>
             </div></div></section>`:unread?`<section class="sb-suggestion sb-neutral sb-first">
             <div class="sb-advice"><div class="sb-ring">${icon(local?'laptop':'server',21)}</div><div>
-              <strong>${local?'读取本机登录和额度':'读取配对设备的登录'}</strong>
-              <small>${local?'刷新时会调用本机 '+tool()+' CLI，结果仅缓存在内存中。':'刷新时通过已配对的 SSH 连接核对 '+tool()+' 登录。'}</small>
-            </div></div>${button('refresh',local?'刷新额度':'刷新登录','','primary')}</section>`:info?recommendation(info):''}
+              <strong>${local?'读取本机登录和额度':'读取配对设备的登录和额度'}</strong>
+              <small>${local?'刷新时会调用本机 '+tool()+' CLI，结果仅缓存在内存中。':'仅在点击刷新时通过 SSH 调用设备上的 '+tool()+' CLI。登录凭据留在设备上。'}</small>
+            </div></div>${local?button('refresh','刷新额度','','primary'):
+              `<div class="sb-suggestion-actions">${button('refresh','仅刷新登录')}${button('quota','刷新额度','','primary')}</div>`}</section>`:info?recommendation(info):''}
           <div class="sb-list-head"><h1>${identity}</h1>${accountCount}
             ${showReturn?button('device',icon('back',14)+'回到当前工作区',active,'sb-return'):''}
           </div>
@@ -196,7 +201,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     if(panel)box.querySelector('.sb-review')?.scrollIntoView({block:'nearest'})
   }
   let busyOp=''
-  async function load({action,refresh=false,onlyId='',message='',sync=false}={}){
+  async function load({action,refresh=false,quota=false,onlyId='',message='',sync=false}={}){
     const version=++serial,requestedKind=kind,approval=ticket
     const retain=(refresh||!!action)&&rows.length>0
     const original=rows.find(a=>a.primary)?.email
@@ -204,7 +209,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     let confirmed=false,unchanged=false
     returnId='';pendingDevice=''
     busy=action?'action':retain?'refresh':'load'
-    busyOp=action?.op
+    busyOp=action?.op||(quota?'quota':'login')
     panel=null;notice=message;refreshing=onlyId;ticket=''
     if(!retain){rows=[];data=null;failed=false}
     draw()
@@ -233,10 +238,12 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
         }
       }
       if(scope!=='unknown'&&version===serial){
-        const r=await invoke('list',{id:refresh&&!onlyId?'refresh':'',onlyId,preferCache:(!action||unchanged)&&!refresh})
+        const preferCache=(!action||unchanged)&&!refresh
+        const r=await invoke('list',{id:quota?'quota':refresh&&!onlyId?'refresh':'',onlyId,preferCache,
+          ...(onlyId&&scope!=='local'?{viewId:data?.viewId||''}:{})})
         if(version!==serial)return
         data=r;rows=r.accounts;ticket=r.ticket;failed=!!r.failed
-        if(!sync)changed(kind,root,r.remote?'remoteView':'view')
+        if(!sync&&(!r.remote||!preferCache))changed(kind,root,r.remote?'remoteView':'view')
         if(confirmed&&scope==='local'&&original&&destination&&rows.find(a=>a.primary)?.email===destination&&
            rows.some(a=>a.id===action.id&&!a.primary&&a.email===original&&a.ticket))returnId=action.id
         if(r.cachedAt&&!notice)notice='上次读取 '+new Date(r.cachedAt).toLocaleString('zh-CN',{hour12:false})+'。'
@@ -258,7 +265,12 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     }
   }
   function pollChanged(changedKind,reason){
-    if(scope!=='local'||(changedKind&&changedKind!==kind))return
+    if(changedKind&&changedKind!==kind)return
+    if(scope!=='local'){
+      if(scope!=='unknown'&&['remoteView','policy'].includes(reason)&&!busy&&!panel)load({sync:true})
+      return
+    }
+    if(reason==='remoteView')return
     if(reason==='quota'){
       if(!busy&&!panel)load({message:'本机额度已更新。',sync:true})
       return
@@ -277,7 +289,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     if(op==='device'){scope=id;return load()}
     if(op==='checkTarget'&&id===pendingDevice){scope=id;return load({refresh:true})}
     if(op==='kind'){kind=id;return load()}
-    if(op==='refresh'||op==='refreshOne')return load({refresh:true,onlyId:op==='refreshOne'?id:''})
+    if(['refresh','quota','refreshOne'].includes(op))return load({refresh:true,quota:scope!=='local'&&op!=='refresh',onlyId:op==='refreshOne'?id:''})
     if(scope==='local'&&['manage','add','strategy'].includes(op))return manage(kind,hidden,op)
     if(op==='confirm'||op==='authorize'){
       if(!panel||!ticket||panel.op==='link'&&!panel.target)return

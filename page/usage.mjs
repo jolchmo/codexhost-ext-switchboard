@@ -19,7 +19,7 @@ export function quotaColumns(rows){
   const paired=periods.every(label=>windows.some(ws=>ws.some(w=>w.label===label)))&&
     windows.every(ws=>ws.every(w=>periods.includes(w.label))&&new Set(ws.map(w=>w.label)).size===ws.length)
   return row=>{
-    if(!row.windows?.length)return '<small>'+(row.pending?'验证后可查看额度':row.status==='login'?'登录后可查看额度':row.status==='missing'?'未找到本机 CLI':'暂无额度数据')+'</small>'
+    if(!row.windows?.length)return '<small>'+(row.pending?'验证后可查看额度':row.status==='login'?'登录后可查看额度':row.status==='missing'?'未找到 CLI':row.status==='signed'&&!row.quotaProblem?'尚未读取额度':row.status==='empty'?'当前额度不可用':'暂无额度数据')+'</small>'
     if(!paired)return row.windows.map(quota).join('')
     return periods.map(label=>{
       const w=row.windows.find(w=>w.label===label)

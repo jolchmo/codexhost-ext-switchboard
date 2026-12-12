@@ -33,7 +33,7 @@ export async function openFixture(context, options = {}) {
       ]}))
     const scopes = [{scope:'local',label:'本机 Mac'},{scope:'remote-peer:demo',label:'demo@dev-server:22'}]
     let session={isRemote:false},listener
-    const cache=new Map()
+    const cache=new Map(),limits=new Map()
     const controls=window.fixture={accounts,scopes,calls:[],lookups:[],mode:'balance',reserve:5,cache,
       expireBackup(){
         this.backups=[{id:'paired-slot',name:'备用 1',email:'other@example.test',status:'signed',revision:'a'.repeat(64)},
@@ -68,11 +68,12 @@ export async function openFixture(context, options = {}) {
         const result=await this.run(method,params)
         const {scope,kind}=params
         const value=result.value
-        if(value?.accounts){
+        if(value?.accounts&&!value.unread){
           const rows=value.accounts.map(({ticket,...a})=>({...a,canSwitch:!!ticket||!!(value.remote&&a.email&&!a.primary),
             quota:a.windows?{status:a.status,windows:a.windows,checked:a.checked,left:a.left}:null}))
+          value.viewId=JSON.stringify(rows.map(a=>[a.id,a.email]))
           cache.set(scope+'/'+kind,{scope,kind,device:value.device,remote:!!value.remote,mode:value.mode,reserve:value.reserve,
-            accounts:rows,checked:Date.now(),viewId:JSON.stringify(rows.map(a=>[a.id,a.email]))})
+            accounts:rows,checked:Date.now(),viewId:value.viewId})
         }
         return result
       },
@@ -98,9 +99,21 @@ export async function openFixture(context, options = {}) {
             controls.dropReads--
             throw Error('Backend IPC message is not JSON-serializable')
           }
-          return {value:{remote:true,device:'dev-server',kind,ticket:'remote-ticket',accounts:[
-            {id:kind,primary:true,name:'远程登录',status:'signed',email:'remote@example.com'},...structuredClone(controls.backups||[]),...(controls.paired?[controls.paired]:[])
-          ]}}
+          const rows=[{id:kind,primary:true,name:'远程登录',status:'signed',email:'remote@example.com'},
+            ...structuredClone(controls.backups||[]),...(controls.paired?[structuredClone(controls.paired)]:[])]
+          for(const [i,a] of rows.entries()){
+            if(!a.email)continue
+            a.status='signed'
+            a.canSwitch=!a.primary&&a.email!==rows[0].email
+            const key=JSON.stringify([scope,kind,a.id,a.email])
+            if(id==='quota'&&(!params.onlyId||a.id===params.onlyId)){
+              const {left,windows,status}=controls.accounts[i%3]
+              limits.set(key,{left,windows:structuredClone(windows),status,checked:Date.now()-(controls.remoteAge||0)})
+            }
+            Object.assign(a,limits.get(key))
+          }
+          return {value:{remote:true,device:'dev-server',kind,ticket:'remote-ticket',mode:controls.mode,
+            reserve:controls.reserve,group:'gemini',accounts:rows}}
         }
         const swap=op==='quickSwitch'||op==='switch'
         if(swap){

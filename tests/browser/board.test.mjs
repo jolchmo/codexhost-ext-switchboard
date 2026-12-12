@@ -71,12 +71,12 @@ test('cold dashboard waits for an explicit local or paired refresh',async t=>{
   const cold=p.locator('.sb-first')
   assert.match(await cold.textContent(),/刷新时会调用本机 Codex CLI/)
   assert.equal(await p.locator('[data-device=switch]').count(),0)
-  await cold.locator('button').click()
+  await cold.locator('button.primary').click()
   await p.locator('[data-device=suggested]').waitFor()
   await p.evaluate(()=>fixture.setScope('remote-peer:demo'))
   await cold.filter({hasText:'SSH'}).waitFor()
   assert.equal(await p.locator('[data-device=add]').isDisabled(),true)
-  await cold.locator('button').click()
+  await cold.locator('button.primary').click()
   await p.locator('.sb-entry.live').filter({hasText:'remote@example.com'}).waitFor()
   const reads=await p.evaluate(()=>fixture.calls.filter(c=>c.op==='list').map(c=>[c.scope,c.preferCache]))
   assert.deepEqual(reads,[['local',true],['local',false],['remote-peer:demo',true],['remote-peer:demo',false]])
@@ -126,7 +126,8 @@ test('unknown workspace offers distinct devices and only reads the chosen one',a
   assert.deepEqual(await reads(),[...initial,'remote-peer:second'])
   assert.equal(await p.locator('.sb-head aside [aria-pressed=true] b').textContent(),'second@dev-server:2022')
   assert.equal(await p.locator('.sb-head aside [data-id="remote-peer:demo"] b').textContent(),'demo@dev-server:22')
-  assert.equal(await p.locator('.sb-usage').count(),0)
+  assert.equal(await p.locator('.sb-usage').count(),1)
+  assert.match(await p.locator('.sb-usage').textContent(),/尚未读取额度/)
 })
 
 test('narrow dashboards keep actions accessible, protect long identities and fit the local menu',async t=>{
@@ -405,7 +406,7 @@ test('quick panel fetches quota only on request, shares the result and uses a fr
   await p.locator('.sq-row').filter({hasText:'切回'}).waitFor()
   await p.evaluate(()=>fixture.setScope('remote-peer:demo'))
   await p.locator('.sq-trigger').click()
-  assert.equal(await p.locator('[data-act=quota]').count(),0)
+  assert.equal(await p.locator('[data-act=quota]').count(),1)
 })
 
 test('link requests an independent login with only an opaque account ID and selected peer',async t=>{
@@ -685,4 +686,88 @@ test('dashboard position changes are remembered across views and work without an
   await noMount.locator(sideButton).click()
   await noMount.locator('.sq-panel .sb-position small').waitFor()
   assert.equal(await noMount.locator('.sq-trigger').count(),1)
+})
+
+test('paired quota is manual, scoped and shared by both views with per-account refresh and reset times',async t=>{
+  const p=await fixture(t,{cold:true})
+  await p.evaluate(()=>{
+    fixture.backups=[{id:'one',name:'备用 1',email:'studio@example.com',revision:'a'.repeat(64)},
+      {id:'two',name:'备用 2',email:'secondary@example.com',revision:'b'.repeat(64)}]
+    fixture.setScope('remote-peer:demo')
+  })
+  const reads=()=>p.evaluate(()=>fixture.calls.filter(c=>c.op==='list'&&!c.preferCache))
+  await p.locator('.sb-first [data-device=quota]').waitFor()
+  await p.locator('.sq-trigger').click()
+  assert.equal((await reads()).length,0)
+  await p.locator('[data-act=quota]').click()
+  await p.locator('.sb-entry .sb-pick').waitFor()
+  assert.equal(await p.locator('.sb-entry .sb-window').count(),6)
+  assert.equal(await p.locator('.sb-entry .sb-time').filter({hasText:'重置'}).count(),6)
+  assert.match(await p.locator('.sb-suggestion').textContent(),/studio@example.com.*74%/s)
+  assert.match(await p.locator('.sq-row').nth(1).textContent(),/86%.*重置.*74%.*重置.*推荐/s)
+  assert.equal((await reads()).length,1)
+  await p.evaluate(()=>{fixture.accounts[1].left=10;fixture.accounts[1].windows[1].left=10})
+  await p.locator('[data-act=quotaOne]').nth(1).click()
+  await p.locator('.sb-suggestion').filter({hasText:'建议继续使用当前账号'}).waitFor()
+  const calls=await reads()
+  assert.equal(calls.length,2)
+  assert.equal(calls[1].onlyId,'one')
+  assert.ok(calls[1].viewId)
+  assert.ok(calls.every(c=>c.scope==='remote-peer:demo'&&c.id==='quota'&&c.method==='devices'))
+  await p.locator('.sq-row').nth(2).click()
+  assert.match(await p.locator('.sq-warning').textContent(),/耗尽/)
+  await p.keyboard.press('Escape')
+  await p.locator('.sb-entry').nth(1).locator('[data-device=refreshOne]').click()
+  assert.equal((await reads()).at(-1).onlyId,'one')
+  assert.equal((await reads()).length,3)
+  await p.locator('.sb-head [data-device=refresh]').click()
+  assert.equal((await reads()).at(-1).id,'refresh')
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq-quota').filter({hasText:'10%'}).waitFor()
+  await p.keyboard.press('Escape')
+  await p.locator('.sb-head [data-device=privacy]').click()
+  await p.locator('.sq-trigger').click()
+  for(const part of ['.sb-layout','.sq-panel'])assert.doesNotMatch(await p.locator(part).innerHTML(),/@example.com/)
+  assert.equal((await reads()).length,4)
+  assert.ok(!await p.evaluate(()=>fixture.calls.some(c=>c.op==='switch'||c.op==='quickSwitch')))
+})
+
+test('expired paired limits remain visible without a new SSH read and the recommendation clears',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{
+    fixture.paired={id:'one',name:'备用 1',email:'team@example.com',revision:'a'.repeat(64)}
+    fixture.remoteAge=58500
+    fixture.setScope('remote-peer:demo')
+  })
+  await p.locator('.sb-head [data-device=quota]').click()
+  await p.locator('.sb-entry .sb-pick').waitFor()
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq-row em').waitFor()
+  const count=await p.evaluate(()=>fixture.calls.length)
+  await p.locator('.sb-suggestion').filter({hasText:'过期'}).waitFor()
+  await p.locator('.sq-time').filter({hasText:'过期'}).waitFor()
+  assert.equal(await p.locator('.sq-row em,.sb-entry .sb-pick').count(),0)
+  assert.match(await p.locator('.sq-row').nth(1).textContent(),/上次.*74%/)
+  assert.equal(await p.evaluate(()=>fixture.calls.length),count)
+  await p.locator('.sq-row').nth(1).click()
+  assert.match(await p.locator('.sq-warning').textContent(),/过期/)
+})
+
+test('paired layout keeps both windows and all refresh controls inside narrow light and dark views',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{
+    fixture.paired={id:'slot',name:'备用 1',email:'really-long-account-name-that-should-wrap@example.com',revision:'a'.repeat(64)}
+    fixture.setScope('remote-peer:demo')
+  })
+  await p.locator('.sb-head [data-device=quota]').click()
+  await p.locator('.sb-entry .sb-pick').waitFor()
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq-row em').waitFor()
+  for(const width of [1060,800,700,480,375,320]){
+    await p.setViewportSize({width,height:780})
+    await p.emulateMedia({colorScheme:width%3?'light':'dark'})
+    for(const selector of ['.sb-board','.sb-entry','.sb-usage','.sq-panel','.sq-item','.sq-row']){
+      assert.ok(await p.locator(selector).evaluateAll(ns=>ns.every(el=>el.scrollWidth<=el.clientWidth+1)),selector+' at '+width)
+    }
+  }
 })

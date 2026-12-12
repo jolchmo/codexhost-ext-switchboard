@@ -15,6 +15,14 @@
 .sq nav{padding:3px;border-radius:9px;border:1px solid var(--line);margin:7px 0}
 .sq nav button{flex:1}
 .sq small,.sq p{color:var(--muted);font-size:12px}
+.sq .sq-item{display:flex;align-items:center;gap:2px}
+.sq .sq-item .sq-row{min-width:0;flex:1;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:start;position:relative;gap:0 4px}
+.sq .sq-item .sq-row span{display:contents}
+.sq .sq-item .sq-row .sq-quota{grid-column:1/-1;grid-row:2;line-height:1.65}
+.sq .sq-item .sq-row>small{grid-column:2;grid-row:1}
+.sq .sq-one{color:var(--muted);display:grid;place-items:center;padding:6px}
+.sq .sq-one:disabled{opacity:.55}
+.sq .sq-group{display:block;padding:2px 6px}
 .sq .sq-row{width:100%;padding:10px 6px;text-align:left}
 .sq .sq-row span,.sq-confirm{overflow-wrap:anywhere}
 .sq .sq-row small{white-space:nowrap}
