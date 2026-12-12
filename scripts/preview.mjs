@@ -24,6 +24,7 @@ try{
   await remote.page.evaluate(()=>{
     document.querySelector('aside').hidden=true
     document.body.style.background='#fff'
+    fixture.host.email='backup@example.com'
     fixture.backups=[{id:'one',name:'备用 1',email:'studio@example.com',revision:'a'.repeat(64)},
       {id:'two',name:'备用 2',email:'backup@example.com',revision:'b'.repeat(64)}]
     fixture.setScope('remote-peer:demo')

@@ -26,7 +26,7 @@ const files=[
   'page/index.mjs','page/devices.mjs','page/icons.mjs','page/recovery.mjs',
   'page/summary.mjs','page/usage.mjs','page/style.css',
   'shared/changes.mjs','shared/position.mjs','shared/quota.mjs','shared/request.mjs',
-  'shared/scope.mjs','shared/switch.mjs',
+  'shared/scope.mjs','shared/switch.mjs','shared/host-status.mjs','shared/restart-info.mjs',
   'web/context.mjs','web/dock.mjs','web/style.css',
   'widget/index.mjs','widget/placement.mjs','widget/style.css'
 ]
@@ -49,7 +49,7 @@ for(const file of files){
     const code=await readFile(path,'utf8')
     assert.doesNotMatch(code,/\beval\s*\(|\bnew\s+Function\b/)
     if(file!==backend)assert.doesNotMatch(code,/\bchild_process\b|['"]node:/)
-    else assert.doesNotMatch(code,/\.cc-switch|SB_ERROR.*READY|stdin\.buffer\.read|host','stop|SIGTERM|confirmCopyScript|approvedLogin/)
+    else assert.doesNotMatch(code,/['"]Terminal['"]|['"]-tt['"]|\.command['"]|输入 YES|\/usr\/bin\/open|\.cc-switch|SB_ERROR.*READY|stdin\.buffer\.read|host','stop|SIGTERM|confirmCopyScript|approvedLogin/)
   }
   const fixed=new Date('2000-01-01T00:00:00Z')
   await chmod(path,0o644)

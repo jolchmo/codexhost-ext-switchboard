@@ -1,10 +1,11 @@
 import {accountEmail,googleEmail} from './identity.mjs'
 import {homedir} from 'node:os'
 import {join,dirname} from 'node:path'
-import {randomUUID} from 'node:crypto'
+import {localLogin} from './authorization.mjs'
+import {randomUUID,createHash} from 'node:crypto'
 import {execFile,spawn} from 'node:child_process'
 import {promisify} from 'node:util'
-import {readFile,writeFile,mkdir,realpath} from 'node:fs/promises'
+import {readFile,writeFile,mkdir,realpath,lstat,rename,rm} from 'node:fs/promises'
 import {createInterface} from 'node:readline'
 import {codexQuota,agyQuota} from './router.mjs'
 const exec=promisify(execFile)
@@ -39,7 +40,7 @@ function limits(a,d,identityOnly) {
     p.stdin.on('error',()=>{})
     p.on('exit',()=>{clearTimeout(timer);resolve({status:'unknown'})})
     const send=(method,id,params)=>p.stdin.write(JSON.stringify({method,id,params})+'\n')
-    send('initialize',1,{clientInfo:{name:'switchboard',version:'0.9.1'}})
+    send('initialize',1,{clientInfo:{name:'switchboard',version:'0.9.2'}})
     createInterface({input:p.stdout}).on('line',line=>{
       try {
         const {id,result,error}=JSON.parse(line)
@@ -75,16 +76,54 @@ export async function probe(a,d,group,identityOnly=false) {
     }
   }catch(e){return {status:e.code==='ENOENT'?'missing':/please sign in|not logged in/i.test(e.stderr)?'login':'unknown'}}
 }
-const quote=s=>"'"+s.replaceAll("'","'\\''")+"'"
-export async function login(a,d) {
-  if(a.primary) throw Error('请在原客户端管理主登录')
-  await init(a,d)
-  const h=homeOf(a,d)
-  const file=join(h,'Sign-in-'+randomUUID()+'.command')
-  const cmd=a.kind==='codex'?'codex login':'agy login'
-  const vars=Object.entries(env(a,d)).map(([k,v])=>k+'='+quote(v)).join(' ')
-  await writeFile(file,'#!/bin/sh\numask 077\n/bin/unlink "$0" || exit 1\ncd '+quote(h)+' || exit 1\nexec /usr/bin/env -i '+vars+' TERM=xterm-256color '+cmd+'\n',{mode:0o700,flag:'wx'})
-  await exec('/usr/bin/open',['-a','Terminal',file])
+async function fileRevision(file){
+  try{
+    const s=await lstat(file,{bigint:true})
+    if(!s.isFile()||s.nlink!==1n||s.uid!==BigInt(process.getuid())||s.mode&0o077n)throw Error('unsafe file')
+    return [s.dev,s.ino,s.ctimeNs,s.size].join('-')
+  }catch(e){if(e.code==='ENOENT')return '';throw e}
+}
+export async function login(a,d,newProfile=false){
+  if(a.primary||!['codex','agy'].includes(a.kind))throw Error('unsupported')
+  const temp={kind:a.kind,id:randomUUID()},dir=homeOf(temp,d)
+  // A new cross-device profile has no permanent directory until its identity
+  // has been checked. Cancellation must leave neither a row nor an empty slot.
+  if(!newProfile)await init(a,d)
+  else{
+    if(!/^[a-f0-9-]{36}$/.test(a.id))throw Error('invalid profile')
+    await mkdir(join(d,'profiles'),{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e})
+    if(await realpath(join(d,'profiles'))!==join(await realpath(d),'profiles'))throw Error('profile path')
+  }
+  const parent=a.kind==='codex'?['.codex']:['.gemini','antigravity-cli']
+  const leaf=a.kind==='codex'?'auth.json':'antigravity-oauth-token'
+  const root=join(await realpath(d),'profiles')
+  let folder=join(root,a.id)
+  for(const part of newProfile?[]:parent){
+    folder=join(folder,part)
+    await mkdir(folder,{mode:0o700}).catch(e=>{if(e.code!=='EEXIST')throw e})
+    if(await realpath(folder)!==folder)throw Error('profile path')
+  }
+  const dest=join(folder,leaf),before=newProfile?'':await fileRevision(dest)
+  await mkdir(dir,{mode:0o700})
+  try{
+    await init(temp,d)
+    const result=await localLogin(a.kind,{cwd:dir,env:env(temp,d)})
+    if(!result.saved)return result
+    const {email}=await probe(temp,d,'gemini',true)
+    if(!email)return {notice:'未能核对授权账号，原登录未改变。'}
+    if(a.expectedHash&&createHash('sha256').update(email.trim().toLowerCase()).digest('hex')!==a.expectedHash)
+      return {notice:'授权邮箱与所选账号不同，未保存。请选择相同邮箱。'}
+    const from=join(root,temp.id,...parent,leaf)
+    if(await realpath(from)!==from||!await fileRevision(from)||await ready(a,d))throw Error('account changed')
+    if(newProfile){
+      if(await lstat(folder).then(()=>true,e=>{if(e.code==='ENOENT')return false;throw e}))throw Error('account changed')
+      await rename(dir,folder)
+    }else{
+      if(await realpath(folder)!==folder||await fileRevision(dest)!==before)throw Error('account changed')
+      await rename(from,dest)
+    }
+    return {saved:true,email,notice:'备用登录已更新并核对，当前登录不变。'}
+  }finally{await rm(dir,{recursive:true,force:true})}
 }
 // A signal-zero check only blocks switching while a legacy instance is alive.
 export async function ready(a,d){

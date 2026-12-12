@@ -31,10 +31,12 @@ export async function openFixture(context, options = {}) {
         {label:'5 小时',left:[32,86,0][i],reset:now+(2+i)*hour},
         {label:'周',left:[18,74,25][i],reset:now+(48+i*20)*hour}
       ]}))
+    accounts[0].host={state:'known',email:accounts[0].email,checked:now}
     const scopes = [{scope:'local',label:'本机 Mac'},{scope:'remote-peer:demo',label:'demo@dev-server:22'}]
     let session={isRemote:false},listener
-    const cache=new Map(),limits=new Map()
+    const cache=new Map(),limits=new Map(),ids=new Map()
     const controls=window.fixture={accounts,scopes,calls:[],lookups:[],mode:'balance',reserve:5,cache,
+      host:{state:'known',checked:now,email:'old@example.com',generation:'a'.repeat(64),supported:true},
       expireBackup(){
         this.backups=[{id:'paired-slot',name:'备用 1',email:'other@example.test',status:'signed',revision:'a'.repeat(64)},
           {id:'25000000-0000-4000-8000-0000004a81b2',name:'备用 2',email:'',status:'unknown',problem:'AUTH',revision:'b'.repeat(64)}]
@@ -61,6 +63,8 @@ export async function openFixture(context, options = {}) {
           controls.lookups.push({scope,kind,select:!!id})
           const view=cache.get(scope+'/'+kind)
           if(!id)return structuredClone(view||null)
+          if(input.intent==='reloadHost')return kind==='codex'&&id===kind&&scope!=='local'&&view?.viewId===viewId&&view.accounts[0].host?.supported?
+            {ticket:'authorized-restart'}:null
           return view&&view.viewId===viewId&&view.accounts.some(a=>a.id===id&&a.canSwitch)?{ticket:'authorized-'+id}:null
         }
         if(name!=='task')throw Error('unexpected invocation')
@@ -68,10 +72,12 @@ export async function openFixture(context, options = {}) {
         const result=await this.run(method,params)
         const {scope,kind}=params
         const value=result.value
-        if(value?.accounts&&!value.unread){
+        if(value?.accounts&&!value.unread&&!value.failed){
           const rows=value.accounts.map(({ticket,...a})=>({...a,canSwitch:!!ticket||!!(value.remote&&a.email&&!a.primary),
             quota:a.windows?{status:a.status,windows:a.windows,checked:a.checked,left:a.left}:null}))
-          value.viewId=JSON.stringify(rows.map(a=>[a.id,a.email]))
+          const identity=JSON.stringify(rows.map(a=>[a.id,a.email,a.host?.generation]))
+          if(!ids.has(identity))ids.set(identity,'view-'+ids.size)
+          value.viewId=ids.get(identity)
           cache.set(scope+'/'+kind,{scope,kind,device:value.device,remote:!!value.remote,mode:value.mode,reserve:value.reserve,
             accounts:rows,checked:Date.now(),viewId:value.viewId})
         }
@@ -83,14 +89,69 @@ export async function openFixture(context, options = {}) {
         if(op===controls.block){controls.block='';await controls.pause}
         if(op===controls.reject){controls.reject='';return {error:'expired'}}
         if(op==='devices')return {value:structuredClone(scopes)}
-        if(op==='link')return {value:{notice:'请在 Mac 终端独立登录，完成后刷新。',interactive:true}}
+        if(op==='link')return {value:{notice:'备用账号已添加。已核对目标设备。',saved:true,updated:params.target}}
         if(options.cold&&op==='list'&&params.preferCache&&!cache.has(scope+'/'+kind)){
           if(scope!=='local')return {value:{remote:true,unread:true,ticket:'',accounts:[]}}
           return {value:{kind,accounts:accounts.map(({id,primary,name})=>({id,primary,name,status:'unread'})),ticket:'session',mode:'balance',reserve:5}}
         }
         if(scope!=='local'){
-          if(op==='switch')return {value:'请在 Mac 终端确认。'}
-          if(op==='reauth')return {value:{interactive:true,notice:'已在 Mac 终端打开独立授权，请完成后刷新。'}}
+          if(op==='reloadHost'){
+            if(params.ticket!=='authorized-restart')throw Error('approval required')
+            const view=cache.get(scope+'/'+kind)
+            if(controls.restartOutcome==='canceled')return {value:{outcome:'canceled',notice:'已取消，远端后台未重启。'}}
+            if(controls.restartOutcome==='uncertain'){
+              view.failed=true
+              return {value:{outcome:'uncertain',notice:'没有收到完整的重启结果。请刷新登录核对后台，暂勿重复重启。'}}
+            }
+            controls.host={state:'known',email:'remote@example.com',checked:Date.now(),generation:'b'.repeat(64),supported:true}
+            view.accounts[0].host=structuredClone(controls.host)
+            view.viewId='post-restart'
+            return {value:{outcome:'restarted',notice:'远端 CodexHost 已重启。后台账号与设备登录一致。'}}
+          }
+          if(op==='switch'){
+            const view=cache.get(scope+'/'+kind)
+            if(params.ticket!=='authorized-'+id||view.viewId!==params.viewId)throw Error('approval required')
+            if(controls.switchOutcome==='uncertain'){
+              view.failed=view.awaitingLogin=true
+              view.accounts.forEach(a=>{delete a.host;a.canSwitch=false})
+              return {value:{notice:'切换结果待核对，请刷新登录。',outcome:'uncertain'}}
+            }
+            const other=(controls.backups||[controls.paired]).find(a=>a.id===id)
+            const from=controls.current||'remote@example.com'
+            controls.current=other.email
+            other.email=from
+            view.accounts[0].email=controls.current
+            const nowPrimary=view.accounts[0],nowBackup=view.accounts.find(a=>a.id===id)
+            nowBackup.email=from
+            // Match the backend's verified exchange. Keep the original quota
+            // observation, timestamp and reset windows with their owner.
+            const oldPrimary=nowPrimary.quota
+            nowPrimary.quota=nowBackup.quota
+            nowBackup.quota=oldPrimary
+            for(const row of [nowPrimary,nowBackup]){
+              const key=JSON.stringify([scope,kind,row.id,row.email])
+              if(row.quota){
+                Object.assign(row,row.quota)
+                limits.set(key,structuredClone(row.quota))
+              }else{
+                limits.delete(key)
+                for(const field of ['checked','windows','left'])delete row[field]
+                row.status='signed'
+              }
+            }
+            view.viewId+='-switched'
+            if(params.mode==='restart'){
+              controls.host={state:'known',email:controls.current,checked:Date.now(),generation:'b'.repeat(64),supported:true}
+              view.accounts[0].host=structuredClone(controls.host)
+            }
+            return {value:{swapped:true,confirmed:true,notice:params.mode==='restart'?'设备登录已切换。远端 CodexHost 已重启。':'设备登录已切换。未重启后台。'}}
+          }
+          if(op==='list'&&params.preferCache&&cache.get(scope+'/'+kind)?.failed)
+            return {value:{...structuredClone(cache.get(scope+'/'+kind)),notice:'请刷新登录。',ticket:''}}
+          if(op==='reauth'){
+            Object.assign(controls.backups.find(a=>a.id===id),{email:'authorized@example.test',status:'signed',problem:''})
+            return {value:{saved:true,updated:scope,notice:'备用登录已更新。已核对目标设备。'}}
+          }
           if(op==='retire'){
             controls.backups=controls.backups.filter(a=>a.id!==id)
             return {value:{retired:true,notice:'已移出备用账号，保留登录文件。'}}
@@ -99,8 +160,9 @@ export async function openFixture(context, options = {}) {
             controls.dropReads--
             throw Error('Backend IPC message is not JSON-serializable')
           }
-          const rows=[{id:kind,primary:true,name:'远程登录',status:'signed',email:'remote@example.com'},
+          const rows=[{id:kind,primary:true,name:'远程登录',status:'signed',email:controls.current||'remote@example.com'},
             ...structuredClone(controls.backups||[]),...(controls.paired?[structuredClone(controls.paired)]:[])]
+          if(kind==='codex')rows[0].host=structuredClone(controls.host)
           for(const [i,a] of rows.entries()){
             if(!a.email)continue
             a.status='signed'
@@ -119,6 +181,8 @@ export async function openFixture(context, options = {}) {
         if(swap){
           const from=accounts.find(a=>a.primary), to=accounts.find(a=>a.id===id)
           const primaryId=from.id
+          to.host=from.host
+          delete from.host
           from.primary=false;from.ticket='return-ticket';from.id=to.id
           to.primary=true;to.id=primaryId;delete to.ticket
           if(method==='devices')return {value:{notice:controls.unconfirmed?'尚未核对两端登录':'已核对两端登录',changed:true,confirmed:!controls.unconfirmed}}

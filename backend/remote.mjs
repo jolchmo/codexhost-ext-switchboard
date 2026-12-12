@@ -4,6 +4,8 @@ import {execFile} from 'node:child_process'
 import {promisify} from 'node:util'
 import {confirmRetire,retireBackup} from './retire.mjs'
 import {accountEmail} from './identity.mjs'
+import {hostReport,confirmHost,restartRemote} from './host.mjs'
+import {confirmSwitch,switchRemote} from './switch-remote.mjs'
 import {pairedViews} from './paired-views.mjs'
 import {views} from './views.mjs'
 
@@ -20,7 +22,7 @@ export function matchPeer(peers,scope){
 }
 import {program} from './device-program.mjs'
 import {randomUUID,createHash} from 'node:crypto'
-import {writeFile} from 'node:fs/promises'
+import {authorizeRemote} from './authorization.mjs'
 const quote=s=>"'"+s.replaceAll("'","'\\''")+"'"
 export const hash=email=>createHash('sha256').update(email.trim().toLowerCase()).digest('hex')
 async function peers(d){
@@ -45,10 +47,10 @@ export async function deviceProxy(d,p){
   return url
 }
 function command(p,kind,op,slot='-',expected='-',previous='-'){
-  if(!p||!['list','quota','login','reauth','switch','retire'].includes(op))throw Error('unsupported')
+  if(!p||!['list','quota','reloadHost','login','reauth','switch','retire'].includes(op))throw Error('unsupported')
   const args=['python3','-I','-S','-c',program,p.node,kind,op,slot,expected,previous]
   if(p.proxy&&kind==='codex')args.push(p.proxy)
-  return ['/usr/bin/ssh',['list','quota','retire'].includes(op)?'-T':'-tt','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5','-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-l',p.user,'-p',String(p.port),'--',p.host,args.map(quote).join(' ')]
+  return ['/usr/bin/ssh','-T','-o','BatchMode=yes','-o','StrictHostKeyChecking=yes','-o','ConnectTimeout=5','-o','ClearAllForwardings=yes','-o','ForwardAgent=no','-l',p.user,'-p',String(p.port),'--',p.host,args.map(quote).join(' ')]
 }
 // The SSH reply is untrusted. Only bounded percentages, fixed period labels and
 // numeric reset times survive both checks. Never mirror raw CLI output to IPC.
@@ -78,6 +80,7 @@ export function remoteAccounts(kind,rows,{onlyId='',quota=false,checked=Date.now
     const email=accountEmail(r.email)
     const status=email?'signed':['login','missing'].includes(r.status)?r.status:'unknown'
     const account={id:r.id,primary,name:primary?'远程登录':onlyId?'备用账号':'备用 '+i,email,status,checked}
+    if(primary&&kind==='codex'&&r.host)account.host=hostReport(r.host,checked,true)
     if(!email&&problems.includes(r.reason))account.problem=r.reason
     if(!primary&&typeof r.revision==='string'&&/^[a-f0-9]{64}$/.test(r.revision))account.revision=r.revision
     if(quota&&email){
@@ -113,17 +116,25 @@ export async function remotePool(d,params,expected){
   return result
 }
 
-async function terminal(d,args){
-  const file=join(d,randomUUID()+'.command')
-  await writeFile(file,'#!/bin/sh\numask 077\n/bin/unlink "$0" || exit 1\ncd "$HOME" || exit 1\nexec '+args.map(quote).join(' ')+'\n',{mode:0o700,flag:'wx'})
-  await run('/usr/bin/open',['-a','Terminal',file])
+// Even a key-based SSH alias can point back to the local Mac. The local
+// node identity and the peer's SSH-verified node must be distinct.
+export async function separateHost(d,p){
+  if(!p||/^localhost(?:\.|$)|^127\./i.test(p.host))return false
+  try{
+    const {nodeId}=JSON.parse(await readFile(join(dirname(dirname(d)),'web/node-identity-v1.json'),'utf8'))
+    return uuid.test(nodeId)&&nodeId.toLowerCase()!==p.node.toLowerCase()
+  }catch{return false}
 }
 const backupRef=a=>a.id+':'+a.revision
 const defaults=()=>({mode:'balance',group:'gemini',reserve:0})
 export function deviceManager(d,handle,enroll,snapshots=views(),settings=defaults){
-  const sessions=new Map()
+  const sessions=new Map(),changingDevices=new Set()
   const paired=pairedViews(snapshots,settings,(req,p)=>remotePool(d,req,p),async scope=>matchPeer(await peers(d),scope))
-  return async ({op,scope,kind,id,target,ticket,onlyId,viewId,preferCache,purge})=>{
+  async function displayFor(peer,data){
+    if(!peer||data?.kind!=='codex'||!data.accounts.some(r=>r.host?.supported)||await separateHost(d,peer))return data
+    return {...data,accounts:data.accounts.map(r=>r.host?{...r,host:{...r.host,supported:false,restartReason:'PAIR'}}:r)}
+  }
+  return async ({op,scope,kind,id,target,ticket,onlyId,viewId,preferCache,purge,intent,mode},progress=()=>{})=>{
     const records=await peers(d)
     const devices=[{scope:'local',label:'本机 Mac'}]
     for(const r of records){
@@ -136,18 +147,34 @@ export function deviceManager(d,handle,enroll,snapshots=views(),settings=default
     if(op==='snapshot'&&!p){if(scope!=='local')snapshots?.forget(scope,kind);return null}
     if(p===undefined||!['codex','agy'].includes(kind))throw Error('invalid target')
     for(const [k,v] of sessions)if(v.until<Date.now())sessions.delete(k)
+    if(changingDevices.has(p?.node)||changingDevices.has(peer(target)?.node)){
+      if(!(op==='snapshot'&&!id||op==='list'&&preferCache===true&&!id&&!onlyId))throw Error('busy')
+    }
     if(op==='snapshot'){
-      if(!id)return paired.snapshot(scope,kind,p)
+      if(intent==='reloadHost'){
+        const view=snapshots.read(scope,kind,p)
+        const main=view?.accounts.find(a=>a.primary)
+        if(!p||kind!=='codex'||id!==kind||!main?.email||!main.host?.supported||!main.host.email||main.host.state!=='known'||!main.host.generation||
+          view.failed||view.viewId!==viewId||!await separateHost(d,p))return null
+        const key=randomUUID()
+        sessions.set(key,{scope,kind,viewId,intent,accounts:[main],until:Date.now()+90000,
+          targets:[JSON.stringify([scope,p])]})
+        return {ticket:key}
+      }
+      if(intent&&intent!=='switch'&&intent!=='switchRestart')return null
+      if(!id)return intent?null:displayFor(p,paired.snapshot(scope,kind,p))
       const pair=snapshots?.select({scope,kind,id,viewId},p)
       if(!pair)return null
+      const restart=intent==='switchRestart',prior=pair.from.host
+      if(restart&&(kind!=='codex'||!prior?.supported||!prior.email||prior.state!=='known'||!prior.generation||!await separateHost(d,p)))return null
       const key=randomUUID()
-      sessions.set(key,{scope,kind,viewId,selection:id,accounts:[pair.from,pair.to],until:Date.now()+180000,
+      sessions.set(key,{scope,kind,viewId,selection:id,mode:restart?'restart':'login',accounts:[pair.from,pair.to],until:Date.now()+90000,
         targets:[JSON.stringify([scope,p])]})
       return {ticket:key}
     }
     if(op==='list'){
       if(onlyId&&typeof onlyId!=='string')throw Error('unsupported')
-      const result=p?await paired.list({scope,kind,id,onlyId,viewId,preferCache},p):
+      const result=p?await displayFor(p,await paired.list({scope,kind,id,onlyId,viewId,preferCache},p)):
         await handle({scope,kind,op:onlyId?'refreshOne':id==='refresh'?'refresh':'list',id:onlyId,preferCache:preferCache===true})
       if(result.failed||!result.accounts.length)return {...result,ticket:''}
       const key=randomUUID()
@@ -161,6 +188,29 @@ export function deviceManager(d,handle,enroll,snapshots=views(),settings=default
     if(p){
       const latest=snapshots.read(scope,kind,p)
       if(!latest||latest.failed||latest.viewId!==v.viewId)throw Error('expired')
+    }
+    if(v.intent||op==='reloadHost'){
+      if(!p||kind!=='codex'||id!==kind||v.intent!=='reloadHost'||op!==v.intent||v.viewId!==viewId||target||onlyId)throw Error('expired')
+      if(paired.reading(scope,kind))throw Error('busy')
+      const [main]=v.accounts
+      const label=devices.find(x=>x.scope===scope).label
+      changingDevices.add(p.node)
+      try{
+        let ok
+        try{ok=await confirmHost(label)}
+        catch{return {outcome:'canceled',notice:'无法打开 Mac 系统确认框，未重启。'}}
+        if(!ok)return {outcome:'canceled',notice:'已取消，远端后台未重启。'}
+        if(v.until<=Date.now())throw Error('expired')
+        if(!await separateHost(d,p)||JSON.stringify(matchPeer(await peers(d),scope))!==JSON.stringify(p))throw Error('invalid target')
+        const latest=snapshots.read(scope,kind,p)
+        if(!latest||latest.failed||latest.viewId!==viewId)throw Error('expired')
+        const prior=main.host
+        const dest={...p,proxy:await deviceProxy(d,p)}
+        const argv=command(dest,kind,'reloadHost',prior.generation,hash(main.email),hash(prior.state+'|'+(prior.email||'')))
+        const result=await restartRemote(argv,prior,main.email)
+        snapshots.afterRestart(scope,p,viewId,result.host)
+        return {notice:result.notice,outcome:result.outcome}
+      }finally{changingDevices.delete(p.node)}
     }
     if(v.selection&&(op!=='switch'||id!==v.selection))throw Error('expired')
     const a=v.accounts.find(x=>x.id===id)
@@ -179,37 +229,71 @@ export function deviceManager(d,handle,enroll,snapshots=views(),settings=default
       snapshots?.forget(scope,kind)
       return result
     }
-    let args
     if(op==='switch'&&a?.email&&!a.primary&&main?.email&&hash(a.email)!==hash(main.email)){
       if(!p&&a.ticket){
         const r=await handle({op:'switch',kind,id,value:a.ticket,approvalUntil:v.until})
         return {notice:r.notice,confirmed:r.confirmed,changed:r.changed}
       }
-      if(!p||!uuid.test(id))throw Error()
-      if(kind==='codex')p.proxy=await deviceProxy(d,p)
-      args=command(p,kind,'switch',id,hash(a.email),hash(main.email))
-    }else if(op==='reauth'&&repairable){
-      if(kind==='codex')p.proxy=await deviceProxy(d,p)
-      await terminal(d,command(p,kind,'reauth',randomUUID(),'-',backupRef(a)))
-      snapshots?.forget(scope,kind)
-      return {interactive:true,notice:'已在 Mac 终端打开「'+a.name+'」的独立授权。完成后请刷新此设备核对登录。'}
-    }else if(op==='link'&&a?.email&&scope!==target&&v.targets.includes(JSON.stringify([target,peer(target)]))){
-      const dest=peer(target)
-      if(!dest){
-        const notice=await enroll(kind,hash(a.email))
-        return {notice,interactive:true,changed:true}
+      if(!p||!backup||id!==v.selection||viewId!==v.viewId||mode!==v.mode||target||onlyId)throw Error('expired')
+      if(paired.reading(scope,kind))throw Error('busy')
+      const restart=mode==='restart'
+      const label=devices.find(x=>x.scope===scope).label
+      changingDevices.add(p.node)
+      try{
+        let ok
+        try{ok=await confirmSwitch(label,kind,a,restart)}
+        catch{return {outcome:'canceled',notice:'无法打开 Mac 确认框，未切换。',unchanged:true}}
+        if(!ok)return {outcome:'canceled',notice:'已取消，登录和后台未改变。',unchanged:true}
+        if(v.until<=Date.now())throw Error('expired')
+        if(JSON.stringify(matchPeer(await peers(d),scope))!==JSON.stringify(p)||restart&&!await separateHost(d,p))throw Error('invalid target')
+        const latest=snapshots.read(scope,kind,p)
+        if(!latest||latest.failed||latest.viewId!==viewId)throw Error('expired')
+        const prior=main.host
+        const approval={slot:id,mode,revision:a.revision}
+        if(restart)Object.assign(approval,{generation:prior.generation,prior:hash(prior.state+'|'+prior.email)})
+        const dest={...p,proxy:kind==='codex'?await deviceProxy(d,p):''}
+        const argv=command(dest,kind,'switch',id,hash(a.email),hash(main.email))
+        progress('switching')
+        const result=await switchRemote(argv,kind,a,prior,approval,progress)
+        snapshots.afterSwitch(scope,kind,p,viewId,id,result)
+        return {outcome:result.outcome,confirmed:!!result.confirmed,notice:result.notice,swapped:!!result.swapped}
+      }finally{changingDevices.delete(p.node)}
+    }
+    const repair=op==='reauth'&&repairable
+    const link=op==='link'&&a?.email&&scope!==target&&v.targets.includes(JSON.stringify([target,peer(target)]))
+    if(!repair&&!link&&!(op==='add'&&p))throw Error('unsupported')
+    const destination=link?target:scope
+    const device=peer(destination)
+    if(!device)return enroll(kind,hash(a.email))
+    if(paired.reading(destination,kind))throw Error('busy')
+    const label=devices.find(x=>x.scope===destination).label
+    const current=async()=>JSON.stringify(matchPeer(await peers(d),destination))===JSON.stringify(device)
+    changingDevices.add(device.node)
+    try{
+      const slot=randomUUID()
+      const dest={...device,proxy:kind==='codex'?await deviceProxy(d,device):''}
+      const args=command(dest,kind,repair?'reauth':'login',slot,link?hash(a.email):'-',repair?backupRef(a):'-')
+      progress('connecting')
+      const result=await authorizeRemote(args,kind,slot,label,current,progress)
+      if(result.unchanged)return result
+      if(!await current()){
+        snapshots.forget(destination,kind)
+        return {notice:'设备配对已变化，请在原设备核对授权结果。',unchanged:true}
       }
-      if(kind==='codex')dest.proxy=await deviceProxy(d,dest)
-      args=command(dest,kind,'login',randomUUID(),hash(a.email))
-    }else if(op==='add'&&p){
-      if(kind==='codex')p.proxy=await deviceProxy(d,p)
-      args=command(p,kind,'login',randomUUID())
-    }else throw Error('unsupported')
-    await terminal(d,args)
-    if(op==='link')snapshots?.forget(target,kind)
-    else if(p)snapshots?.forget(scope,kind)
-    const action=op==='switch'?'切换':'独立登录'
-    const notice='请在 Mac 终端完成'+action+'，再刷新目标设备核对登录。'
-    return op==='switch'?notice:{notice,interactive:true}
+      // Synchronize only the affected device once. Do not re-query quotas.
+      if(!result.saved){
+        snapshots.waitForLogin(destination,device,kind)
+        return {...result,updated:destination}
+      }
+      progress('saved')
+      const success=repair?'备用登录已更新。':'备用账号已添加。'
+      let verified=false
+      try{
+        const fresh=await paired.list({scope:destination,kind,id:'refresh'},device)
+        verified=!fresh.failed&&fresh.accounts.some(row=>row.id===(repair?a.id:slot)&&row.email&&(!link||hash(row.email)===hash(a.email)))
+      }catch{}
+      if(!verified)snapshots.waitForLogin(destination,device,kind)
+      return {saved:true,updated:destination,notice:success+(verified?'已核对目标设备，当前登录不变。':'暂时无法重新核对，请刷新登录，勿重复授权。')}
+    }finally{changingDevices.delete(device.node)}
   }
 }

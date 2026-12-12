@@ -9,7 +9,7 @@ export function dispatch(run,now=Date.now){
     if(key){
       const job=jobs.get(key)
       if(!job)return {error:'expired'}
-      if(!job.done)return {key}
+      if(!job.done)return job.stage?{key,stage:job.stage}:{key}
       jobs.delete(key)
       return job.result
     }
@@ -18,7 +18,12 @@ export function dispatch(run,now=Date.now){
     const id=randomUUID(),job={done:false}
     jobs.set(id,job)
     const finish=result=>Object.assign(job,{done:true,finished:now(),result})
-    Promise.resolve().then(()=>run(method,params)).then(value=>finish({value}),err=>{
+    const progress=stage=>{
+      // The job channel carries a finite state only. No external command can
+      // stream text, a device code or an authorization URL to the renderer.
+      if(!job.done&&['connecting','authorizing','checking','saved','switching','swapped','reloading'].includes(stage))job.stage=stage
+    }
+    Promise.resolve().then(()=>run(method,params,progress)).then(value=>finish({value}),err=>{
       const code=['busy','expired','unsupported','invalid target','network config'].includes(err?.message)?err.message:'failed'
       finish({error:code})
     })

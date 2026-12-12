@@ -1,4 +1,7 @@
-// Runs on the selected machine. Only validated identity and quota summaries go back over SSH.
+import {deviceAuth} from './device-auth.mjs'
+import {hostReader,remoteHost} from './host-program.mjs'
+
+// Runs on the selected machine. A short-lived challenge goes to the native Mac dialog only.
 export const program=String.raw`
 import os,sys,json,hashlib,subprocess,time,re,stat,ctypes,fcntl,uuid,shutil
 from pathlib import Path
@@ -6,9 +9,9 @@ os.umask(0o077)
 home=Path.home().resolve()
 node,kind,op,slot,expected,previous=sys.argv[1:7]
 proxy=sys.argv[7] if len(sys.argv)>7 else ''
-if op not in ('list','quota','login','switch','reauth','retire') or kind not in ('codex','agy'): sys.exit(2)
+if op not in ('list','quota','reloadHost','login','switch','reauth','retire') or kind not in ('codex','agy'): sys.exit(2)
 repair=op=='reauth'
-reply=op=='retire'
+reply=op in ('retire','switch','login','reauth')
 def abort(code,message):
     if reply: print('SB_ERROR',slot,code,flush=True)
     sys.exit(message)
@@ -31,9 +34,6 @@ except Exception: matches=False
 if not matches: abort('NODE','设备身份不匹配，已取消。')
 path=':'.join([str(home/'.local/bin'),str(home/'.npm-global/bin'),'/opt/homebrew/bin','/usr/local/bin','/usr/bin','/bin',os.environ['PATH']])
 os.environ['PATH']=path
-def confirm(action):
-    print(action,'·',os.uname().nodename,'·',home)
-    if input('请确认此设备没有运行中的任务，输入 YES 继续，其他输入取消 > ')!='YES': sys.exit('已取消。')
 base=data/'host-extension-data/account-switchboard/linked'/kind
 rel='.codex/auth.json' if kind=='codex' else '.gemini/antigravity-cli/antigravity-oauth-token'
 if base.resolve()!=base: abort('PERMISSION','目录异常。')
@@ -89,7 +89,7 @@ def lookup(h,item=None):
             if r.returncode: raise ProbeError('CLI')
             item['usage']=agy_usage(json.loads(r.stdout))
         return email
-    msgs=[dict(method='initialize',id=1,params=dict(clientInfo=dict(name='switchboard',version='0.9.1'))),dict(method='initialized'),dict(method='account/read',id=2,params=dict(refreshToken=False))]
+    msgs=[dict(method='initialize',id=1,params=dict(clientInfo=dict(name='switchboard',version='0.9.2'))),dict(method='initialized'),dict(method='account/read',id=2,params=dict(refreshToken=False))]
     import select
     del args['timeout']
     args.update(stderr=subprocess.DEVNULL,text=False,bufsize=0)
@@ -165,6 +165,9 @@ def require_current(h,version):
 def digest(h):
     value=lookup(h)
     return hashlib.sha256(value.strip().lower().encode()).hexdigest() if value else ''
+${hostReader}
+${remoteHost}
+if op=='reloadHost': restart_host()
 from concurrent.futures import ThreadPoolExecutor
 def has_account(identity,skip=None):
     def check(h):
@@ -198,14 +201,13 @@ if op in ('list','quota'):
             else:
                 item=dict(id=item['id'],status='unknown',reason='CLI')
         if h!=home: item['revision']=revision(h)
+        elif kind=='codex': item['host']=host_view(True)
         return item
     with ThreadPoolExecutor(max_workers=5) as pool:
         print(json.dumps(list(pool.map(row,targets)),allow_nan=False))
     sys.exit(0)
 if str(uuid.UUID(slot))!=slot: sys.exit(2)
-base.mkdir(parents=True,exist_ok=True,mode=0o700)
-lock=open(base/'.lock','a')
-fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+lock=profile_lock()
 other=base/('.pending-'+slot if repair else slot)
 if op=='retire':
     if previous!='keep': sys.exit(2)
@@ -227,7 +229,7 @@ if repair:
     except ProbeError as e:
         if str(e)!='AUTH': abort(str(e),'暂时无法确认备用登录，未更新。')
     require_current(target,version)
-    print('请在目标设备完成独立授权。只更新所选备用登录，当前账号不变。',flush=True)
+${deviceAuth}
 def inspect(h):
     f=h/rel
     s=f.lstat()
@@ -236,20 +238,20 @@ def inspect(h):
 if op=='login' or repair:
     if not repair and len(profiles())>=12: abort('FULL','最多 12 个备用账号。')
     if expected!='-' and has_account(expected,target):
-        print('账号已存在。')
-        sys.exit(1)
+        abort('DUPLICATE','账号已存在。')
     other.mkdir(mode=0o700)
     try:
         (other/'.codex').mkdir()
         (other/'.codex/config.toml').write_text('cli_auth_credentials_store = "file"\n')
-        cmd=['codex','login','--device-auth'] if kind=='codex' else ['agy','login','--no-browser']
-        if subprocess.call(cmd,env=env(other),cwd=other)!=0: sys.exit('授权未完成。')
+        device_login(other)
+        print('SB_SIGNED',slot,flush=True)
         result=digest(other)
         if not result: abort('AUTH','未检测到完整登录，未添加。')
         if expected not in ('-',result): abort('IDENTITY','身份不匹配，未添加。')
         if has_account(result,target):
-            sys.exit('重复账号，未添加。')
+            abort('DUPLICATE','重复账号，未添加。')
         inspect(other)
+        confirm_save()
         if repair:
             # The isolated new login passed the CLI check. Commit a single file
             # atomically into the same slot, preserving all other profile data.
@@ -257,29 +259,57 @@ if op=='login' or repair:
             (target/rel).parent.mkdir(mode=0o700,parents=True,exist_ok=True)
             require_current(target,version)
             os.replace(other/rel,target/rel)
-            print('备用登录已更新。请返回调度台刷新核对。',flush=True)
+            print('SB_SAVED',slot,flush=True)
             sys.exit(0)
         (other/'enabled').touch()
-        print('备用账号已添加。请返回设备页刷新。')
+        print('SB_SAVED',slot,flush=True)
     finally:
         if repair or not (other/'enabled').exists(): shutil.rmtree(other)
     sys.exit(0)
 if op!='switch' or other not in profiles() or expected==previous: sys.exit(2)
-confirm('切换到所选的 '+('Codex' if kind=='codex' else 'Antigravity')+' 账号，原账号保留为备用。')
-def pair(): return (digest(home),digest(other))
+# A single non-interactive, bounded instruction is sent only after the Mac
+# confirmation. Bind it to the exact profile revision and the approved mode.
+approval=json.loads(sys.stdin.readline(1024))
+if approval.get('slot')!=slot or approval.get('mode') not in ('login','restart'): sys.exit(2)
+require_current(other,approval.get('revision'))
+restart=approval['mode']=='restart'
+if restart:
+    if kind!='codex': sys.exit(2)
+    generation,prior=approval['generation'],approval['prior']
+    if not all(re.fullmatch('[a-f0-9]{64}',v) for v in (generation,prior)): sys.exit(2)
+    gate=host_lock()
+def pair():
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        return tuple(pool.map(digest,(home,other)))
 before=inspect(home),inspect(other)
-if not all((expected,previous)) or pair()!=(previous,expected) or before!=(inspect(home),inspect(other)): sys.exit('登录状态已变化，请刷新。')
+if not all((expected,previous)) or pair()!=(previous,expected):
+    abort('CHANGED','登录状态已变化，请刷新。')
+if restart:
+    view=host_view(True)
+    if not view.get('supported') or view.get('generation')!=generation or host_hash(view)!=prior or owner()[0]!=generation:
+        abort('HOST_CHANGED','后台已变化，未切换。')
+require_current(other,approval.get('revision'))
+if before!=(inspect(home),inspect(other)): abort('CHANGED','登录状态已变化，请刷新。')
 lib=ctypes.CDLL(None,use_errno=True)
 def swap():
     a,b=os.fsencode(home/rel),os.fsencode(other/rel)
     rc=lib.renamex_np(a,b,2) if sys.platform=='darwin' else lib.renameat2(-100,a,-100,b,2)
-    if rc: sys.exit('无法原子交换，请检查磁盘与系统支持。')
-swap()
+    if rc: raise OSError()
+try: swap()
+except Exception: abort('UNSUPPORTED','无法原子交换，请检查磁盘与系统支持。')
 try:
     if pair()!=(expected,previous): raise ValueError()
 except BaseException:
-    if (inspect(home),inspect(other))!=before[::-1]: sys.exit('文件已变化，请手动检查。')
-    swap()
-    sys.exit('核对失败，已恢复。')
-print('已切换并核对当前账号，请返回设备页刷新。')
+    try:
+        if (inspect(home),inspect(other))!=before[::-1]: raise ValueError()
+        swap()
+        if (inspect(home),inspect(other))!=before or pair()!=(previous,expected): raise ValueError()
+    except BaseException: abort('UNCERTAIN','文件已变化，请手动检查。')
+    abort('RESTORED','核对失败，已恢复。')
+# Report the verified exchange separately so a lost restart acknowledgement
+# can never be mistaken for a failed switch, or cause another exchange.
+print('SWITCHED '+slot,flush=True)
+if restart: code,report=restart_checked(generation,expected,prior)
+else: code,report='LOGIN',host_view(True) if kind=='codex' else None
+print(json.dumps(dict(slot=slot,code=code,host=report,revision=revision(other))),flush=True)
 `

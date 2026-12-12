@@ -4,8 +4,7 @@ import {randomUUID} from 'node:crypto'
 import {mkdtempSync,mkdirSync,readFileSync,realpathSync,writeFileSync,rmSync,symlinkSync,existsSync} from 'node:fs'
 import {join,dirname} from 'node:path'
 import {tmpdir} from 'node:os'
-import {spawnSync} from 'node:child_process'
-import {program} from '../backend/device-program.mjs'
+import {deviceCall,googleLogin} from './fixtures/device-client.mjs'
 import {hash,remoteAccounts,deviceManager} from '../backend/remote.mjs'
 import {views} from '../backend/views.mjs'
 
@@ -36,18 +35,20 @@ function fixture(t,kind='codex'){
   write(join(home,'choice'),email)
   write(join(home,'.local/bin/codex'),`#!/bin/sh
 set -eu
-if [ "$1" = 'login' ]; then
-  [ "$2" = '--device-auth' ] || exit 7
-  [ ! -e "${home}/cancel" ] || exit 1
-  if [ -f "${home}/change" ]; then printf '%s' 'changed@example.test' > "${file(invalid)}"; fi
-  cat "${home}/choice" > "$CODEX_HOME/auth.json"
-  exit 0
-fi
 [ "$1" = 'app-server' ] || exit 8
 read init
 echo '{"id":1,"result":{}}'
 read initialized
 read account
+case "$account" in
+  *account/login/start*chatgptDeviceCode*)
+  [ ! -e "${home}/cancel" ] || exit 1
+  echo '{"id":2,"result":{"type":"chatgptDeviceCode","loginId":"login-fixture","userCode":"MOCK-1234","verificationUrl":"https://auth.openai.com/codex/device"}}'
+  if [ -f "${home}/change" ]; then printf '%s' 'changed@example.test' > "${file(invalid)}"; fi
+  cat "${home}/choice" > "$CODEX_HOME/auth.json"
+  echo '{"method":"account/login/completed","params":{"loginId":"login-fixture","success":true}}'
+  exit 0 ;;
+esac
 who=$(cat "$CODEX_HOME/auth.json" 2>/dev/null || true)
 case "$who" in
   expired) echo '{"id":2,"error":{"message":"refresh token revoked PRIVATE"}}' ;;
@@ -59,6 +60,7 @@ esac
   write(join(home,'.local/bin/agy'),`#!/bin/sh
 set -eu
 if [ "$2" = '--no-browser' ]; then
+  ${googleLogin}
   mkdir -p "$HOME/.gemini/antigravity-cli"
   cat "${home}/choice" > "$HOME/${rel}"
 else
@@ -66,7 +68,7 @@ else
   if [ "$who" != 'expired' ] && [ -n "$who" ]; then echo "Signed in as $who (Google OAuth)"; fi
 fi
 `,0o700)
-  const call=(op,slot='-',expected='-',previous='-',input='',peer=node)=>spawnSync('python3',['-c',program,peer,kind,op,slot,expected,previous],
+  const call=(op,slot='-',expected='-',previous='-',input='',peer=node)=>deviceCall([peer,kind,op,slot,expected,previous],
     {env:{HOME:home,PATH:'/usr/bin:/bin'},input,timeout:12000,encoding:'utf8'})
   const rows=()=>{
     const r=call('list')

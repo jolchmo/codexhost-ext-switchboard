@@ -72,5 +72,12 @@ if (!isEnabled(manifest.id)) {
   current = await rpc("codexhost/extensions/list", {});
 }
 
-if(!isEnabled(manifest.id)) throw Error('Not enabled')
-console.log('Enabled and listed:',manifest.id)
+// A Host can mark an extension enabled even if its worker failed at startup.
+const active = current.extensions?.find(item => item.id === manifest.id);
+if (!isEnabled(manifest.id) || !active?.enabled || active.state !== "valid" || active.manifest?.version !== manifest.version) {
+  throw new Error("The selected extension version is not active.");
+}
+if (manifest.backend && active.backendState !== "running") {
+  throw new Error("CodexHost has not confirmed a running extension backend. Check the local Host version and extension status before using it.");
+}
+console.log("Enabled and running:", manifest.id);

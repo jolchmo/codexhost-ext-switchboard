@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
-import {access,mkdir,readFile,writeFile} from 'node:fs/promises'
+import {access,mkdir,readFile,writeFile,rm,readdir} from 'node:fs/promises'
 import {dirname,join} from 'node:path'
+import {fakeHost} from './host-identity.mjs'
 import {loginFile} from './mac.mjs'
 import {program} from '../../backend/device-program.mjs'
 
@@ -26,8 +27,11 @@ export async function pairedFixture(home,cwd,node){
   await save(login(target),loginFile('remote@example.test'))
   await save(login(good),loginFile('studio@example.test'))
   await save(join(good,'enabled'),'')
-  const ssh=join(cwd,'mock-ssh'),prompt=join(cwd,'mock-approval'),terminal=join(cwd,'mock-terminal')
+  const host=await fakeHost(target,save)
+  const ssh=join(cwd,'mock-ssh'),prompt=join(cwd,'mock-approval')
   const allow=async yes=>save(join(cwd,'decision'),yes?'approve':'cancel')
+  const loginAs=email=>save(join(cwd,'next-login'),loginFile(email))
+  await loginAs('recovered@example.test')
   await allow(false)
   await save(join(cwd,'checked-program'),program)
   await save(ssh,`#!/usr/bin/python3
@@ -37,8 +41,8 @@ cwd=Path("${cwd}")
 args=shlex.split(sys.argv[-1])
 assert sys.argv[-2]=='machine.invalid' and 'StrictHostKeyChecking=yes' in sys.argv
 assert args[:4]==['python3','-I','-S','-c'] and args[4]==(cwd/'checked-program').read_text()
-assert args[5:7]==['${node}','codex'] and args[7] in ('list','quota','reauth','retire')
-assert sys.argv[1]==('-tt' if args[7]=='reauth' else '-T')
+assert args[5:7]==['${node}','codex'] and args[7] in ('list','quota','reauth','login','switch','retire','reloadHost')
+assert sys.argv[1]=='-T' and not sys.stdin.isatty()
 with open('${home}/ssh-starts','a') as log: print(args[7],file=log)
 os.chdir('${target}')
 os.execve(sys.executable,args,dict(HOME='${target}',PATH='/usr/bin:/bin'))
@@ -47,17 +51,36 @@ os.execve(sys.executable,args,dict(HOME='${target}',PATH='/usr/bin:/bin'))
 const fs=require('node:fs')
 const file=process.env.CODEX_HOME+'/auth.json'
 if(!file.startsWith('${target}/'))process.exit(3)
-if(process.argv[2]==='login'&&process.argv[3]==='--device-auth'){
-  fs.writeFileSync(file,${JSON.stringify(loginFile('recovered@example.test'))},{mode:0o600})
-  process.exit(0)
-}
 if(process.argv[2]!=='app-server')process.exit(4)
 fs.appendFileSync('${home}/remote-cli-starts',file+'\\n')
-const raw=fs.readFileSync(file,'utf8')
+const raw=fs.existsSync(file)?fs.readFileSync(file,'utf8'):''
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
   const {method,id,params}=JSON.parse(line)
   if(!id)return
   if(method==='initialize')return console.log(JSON.stringify({id,result:{}}))
+  if(method==='account/login/start'){
+    if(raw||params.type!=='chatgptDeviceCode'||!file.includes('/linked/codex/'))process.exit(5)
+    // A person cannot finish device authorization before the prompt opens.
+    // Wait for a fresh dialog, not a fixed delay that can race its startup.
+    const dialogs=()=>fs.statSync('${home}/auth-dialogs',{throwIfNoEntry:false})?.size||0
+    const before=dialogs()
+    console.log(JSON.stringify({id,result:{type:'chatgptDeviceCode',loginId:'disposable-login',userCode:'MOCK-1234',verificationUrl:'https://auth.openai.com/codex/device'}}))
+    if(fs.existsSync('${cwd}/cancel-login'))return
+    const end=Date.now()+7500
+    const timer=setInterval(()=>{
+      if(Date.now()>end)process.exit(7)
+      if(dialogs()<=before)return
+      clearInterval(timer)
+      fs.writeFileSync(file,fs.readFileSync('${cwd}/next-login'),{mode:0o600})
+      console.log(JSON.stringify({method:'account/login/completed',params:{loginId:'disposable-login',success:true}}))
+    },25)
+    return
+  }
+  if(method==='account/login/cancel'){
+    if(params.loginId!=='disposable-login')process.exit(6)
+    fs.appendFileSync('${home}/canceled-logins','cancel\\n')
+    process.exit(0)
+  }
   if(method==='account/rateLimits/read'){
     if(!params.excludeResetCreditDetails)process.exit(6)
     const main=process.env.HOME==='${target}'
@@ -76,27 +99,44 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
   await save(prompt,`#!/usr/bin/python3
 import sys
 from pathlib import Path
+if sys.argv[1]=='-l':
+    import json,time
+    assert sys.argv[2:4]==['JavaScript','-e'] and 'MOCK-1234' not in str(sys.argv)
+    data=json.load(sys.stdin)
+    if data.get('local'):
+        assert data['device']=='本机 Mac'
+    else:
+        assert data['device']=='demo@machine.invalid:22' and data['challenge']=='MOCK-1234'
+        with open('${home}/auth-dialogs','a') as f: print('prompt',file=f)
+        if Path('${cwd}/cancel-login').exists():
+            print('CANCELED')
+            sys.exit(0)
+    time.sleep(12)
+    sys.exit(9)
 assert sys.argv[1]=='-e' and 'default button "取消"' in sys.argv[2]
-assert sys.argv[3]=='--' and len(sys.argv)==6
-assert 'demo@machine.invalid:22' in str(sys.argv[4:]) and '4a81b2' in str(sys.argv[4:])
+assert sys.argv[3]=='--' and 'demo@machine.invalid:22' in str(sys.argv[4:])
+if '切换远端账号' in sys.argv[2]:
+    assert len(sys.argv)==6 and 'd640' in sys.argv[4]
+    if '并重启' in sys.argv[5]:
+        assert '所有工作区' in sys.argv[4] and '中断' in sys.argv[4]
+    else: assert '不重启' in sys.argv[4]
+    with open('${home}/switch-prompts','a') as f: print('prompt',file=f)
+elif '重启远端 CodexHost' in sys.argv[2]:
+    assert len(sys.argv)==5 and '已确认空闲' in sys.argv[2]
+    assert '运行中的任务' in sys.argv[4] and '共享后台' in sys.argv[4] and '~/.codex' in sys.argv[4]
+    with open('${home}/restart-prompts','a') as f: print('ask',file=f)
+else:
+    assert len(sys.argv)==6 and '4a81b2' in str(sys.argv[4:])
 print(Path('${cwd}/decision').read_text())
 `,0o700)
-  await save(terminal,`#!/usr/bin/python3
-import os,sys
-from pathlib import Path
-assert sys.argv[1:3]==['-a','Terminal']
-path=Path(sys.argv[3])
-root=Path('${home}/.codexhost/host-extension-data/account-switchboard')
-assert path.suffix=='.command' and path.stat().st_mode & 0o077==0
-if path.resolve().parent==root:
-    assert '${ssh}' in path.read_text()
-else:
-    assert path.resolve().parent.parent==root/'profiles'
-    assert path.read_text().endswith('codex login\\n')
-    assert 'access-fixture' not in path.read_text() and 'refresh-fixture' not in path.read_text()
-os.execve('/bin/sh',['sh',str(path)],dict(HOME='${home}',PATH='/usr/bin:/bin'))
-`,0o700)
-  return {ssh,prompt,terminal,allow,expire,read:()=>read(bad),async verify(){
+  const cancelLogin=async flag=>{
+    const path=join(cwd,'cancel-login')
+    if(flag)await save(path,'cancel')
+    else await rm(path,{force:true})
+  }
+  return {host,ssh,prompt,allow,expire,cancelLogin,loginAs,read:()=>read(bad),async verify(){
+    host.close()
+    assert.ok(!(await readdir(linked)).some(name=>name.startsWith('.pending-')))
     assert.equal(await read(target),loginFile('remote@example.test'))
     assert.equal(await read(good),loginFile('studio@example.test'))
     assert.equal(await read(bad),loginFile('recovered@example.test'))

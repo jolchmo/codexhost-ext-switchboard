@@ -1,9 +1,10 @@
 import {dispatch} from './jobs.mjs'
 import {views} from './views.mjs'
+import {localHost} from './host.mjs'
 import {remotePool,deviceManager,hash} from './remote.mjs'
 import {switchFiles,exchangeSlots} from './default.mjs'
 import {randomUUID} from 'node:crypto'
-import {join} from 'node:path'
+import {join,dirname} from 'node:path'
 import {readFile,writeFile,rename,mkdir} from 'node:fs/promises'
 import {choose,stale} from '../shared/quota.mjs'
 import {init,login,probe,ready} from './runtime.mjs'
@@ -35,6 +36,7 @@ export async function activate(ctx){
   }
   const cache=new Map()
   const snapshots=views()
+  let lastHost
   const tickets=new Map()
   let queue=Promise.resolve()
   const cacheKey=a=>a.id+(a.kind==='agy'?state.group:'')
@@ -130,11 +132,16 @@ export async function activate(ctx){
       else if(op==='group'&&['gemini','claude'].includes(value))state.group=value
       else if(op==='reserve'&&[0,5,10,20].includes(value))state.reserve=value
       else if(op==='login'&&a&&!a.primary&&!await ready(a,d)){
-        await login(a,d)
-        clearAccount(a)
-        changed=true
-        delete a.pending
-        notice='请在 Mac 终端完成独立授权，回到这里点「刷新全部」核对登录。'
+        const result=await login(a,d)
+        notice=result.notice
+        if(result.saved){
+          clearAccount(a)
+          cache.set(cacheKey(a),{email:result.email,checked:Date.now(),status:'signed'})
+          changed=true
+          delete a.pending
+          delete a.expectedHash
+          for(const [key,entry] of tickets)if(entry.kind===kind)tickets.delete(key)
+        }
       }else if(op==='forget'&&a&&!a.primary&&!await ready(a,d)){
         clearAccount(a)
         state.accounts=state.accounts.filter(x=>x!==a)
@@ -162,20 +169,27 @@ export async function activate(ctx){
         if(Object.hasOwn(messages,e.message))notice=messages[e.message]
       }
       if(!notice)notice=changing?'切换未确认。请刷新额度并检查两个账号的登录和文件权限，仅支持同一磁盘上的独立文件登录。':
-        op==='login'?'无法打开终端，请检查本机 CLI 和旧实例状态。':'操作未完成，请检查账号名称和实例状态。'
+        op==='login'?'未能完成授权，请检查本机 CLI、登录目录和旧实例状态。':'操作未完成，请检查账号名称和实例状态。'
     }
     const accounts=quick&&op!=='quickRefresh'
       ?await Promise.all(state.accounts.filter(a=>a.kind===kind).map(identity))
       :await rows(kind,op==='refresh'||op==='quickRefresh'?'all':false,op==='refreshOne'?a?.id:null,!changing&&(preferCache||op!=='list'))
     const current=accounts.find(x=>x.primary)
+    if(kind==='codex'&&current){
+      const live=quick||changing||op==='refresh'||op==='refreshOne'&&current.id===id
+      if(live)lastHost={email:current.email,report:await localHost(dirname(dirname(d)))}
+      if(lastHost?.email===current.email&&lastHost?.report&&current.status!=='unread')current.host=lastHost.report
+    }
     if(quick)for(const row of accounts){
       const quota=cachedQuota(row)
       if(quota)row.quota=quota
     }
     const confirmed=!!switched&&current?.email===switched&&accounts.find(row=>row.id===id)?.email===previous
-    if(switched)notice=confirmed
-      ?'已切换并核对本机登录，原账号已保留。若 CodexHost 仍显示原账号，请在任务结束后重启并核对。'
-      :'登录文件已交换，但尚未核对两端登录。请先刷新核对，暂勿发送任务。'
+    if(switched){
+      if(!confirmed)notice='登录文件已交换，但尚未核对两端登录。请先刷新核对，暂勿发送任务。'
+      else notice=kind==='agy'?'已切换本机登录，原账号已保留。请核对 Antigravity 账号。':
+        '已切换本机 CLI 登录，原账号已保留。请核对后台账号后再开始新任务。'
+    }
     for(const [key,t] of tickets)if(t.until<Date.now())tickets.delete(key)
     for(const row of accounts){
       if(!current?.email||row.primary||row.online||!row.email||row.email.toLowerCase()===current.email.toLowerCase()||!['ready','empty','signed','unknown'].includes(row.status))continue
@@ -191,33 +205,43 @@ export async function activate(ctx){
   }
   const manage=deviceManager(d,handle,async(kind,expectedHash)=>{
     const {accounts}=await handle({op:'quick',kind})
-    if(accounts.some(a=>a.email&&hash(a.email)===expectedHash))return '本机已存在此账号。'
-    let item=state.accounts.find(a=>a.kind===kind&&a.expectedHash===expectedHash)
-    if(!item){
-      if(state.accounts.length>=20)return '本机账号已达上限。'
+    if(accounts.some(a=>a.email&&hash(a.email)===expectedHash))return {unchanged:true,notice:'本机已存在此账号。'}
+    let item=state.accounts.find(a=>a.kind===kind&&!a.primary&&a.expectedHash===expectedHash)
+    const added=!item
+    if(added){
+      if(state.accounts.length>=20)return {unchanged:true,notice:'本机账号已达上限。'}
       item={kind,id:randomUUID(),name:'跨设备备用',expectedHash,paused:true}
-      await init(item,d)
+    }
+    const result=await login(item,d,added)
+    if(!result.saved)return {unchanged:true,notice:result.notice}
+    if(added){
       const next={...state,accounts:[...state.accounts,item]}
       await writeFile(file+'.tmp',JSON.stringify(next),{mode:0o600})
       await rename(file+'.tmp',file)
       state=next
     }
-    await login(item,d)
-    return '请在 Mac 终端登录相同邮箱，刷新后核对。身份不匹配时无法切换。'
+    clearAccount(item)
+    cache.set(cacheKey(item),{email:result.email,checked:Date.now(),status:'signed'})
+    await handle({op:'list',kind,preferCache:true})
+    return {saved:true,changed:true,updated:'local',notice:'已在本机添加并核对备用登录，当前登录不变。'}
   },snapshots,kind=>({mode:state.modes[kind],reserve:state.reserve,group:state.group}))
-  function enqueue(method,params){
+  function enqueue(method,params,progress){
     if(method==='pool'&&params?.scope!=='local')return remotePool(d,params)
-    // Paired reads and device discovery do not mutate the local pool.
-    if(method==='devices'&&(['devices','retire'].includes(params?.op)||(params?.op==='list'&&params.scope!=='local')))return manage(params)
+    // A browser login must not hold the local CLI queue for a different
+    // device. The remote manager locks the specific paired node instead.
+    if(method==='devices'&&(params?.op==='devices'||
+      params?.scope!=='local'&&['list','switch','retire','reloadHost','reauth','add'].includes(params?.op)||
+      params?.op==='link'&&params.target!=='local'))return manage(params,progress)
     if(method==='pool'&&params?.approvalUntil!==undefined)throw Error('unsupported')
-    const result=queue.then(()=>method==='devices'?manage(params):handle(params))
+    const result=queue.then(()=>method==='devices'?manage(params,progress):handle(params))
     queue=result.catch(()=>{})
     return result
   }
   // A direct, bounded lookup stays off the CLI queue, even while another view is refreshing.
-  ctx.handle('snapshot',async({scope,kind,id,viewId})=>{
+  ctx.handle('snapshot',async({scope,kind,id,viewId,intent})=>{
     if(!['codex','agy'].includes(kind))return null
-    if(scope!=='local')return manage({op:'snapshot',scope,kind,id,viewId})
+    if(scope!=='local')return manage({op:'snapshot',scope,kind,id,viewId,intent})
+    if(intent)return null
     if(!id)return snapshots.read(scope,kind)
     const pair=snapshots.select({scope,kind,id,viewId})
     if(!pair)return null

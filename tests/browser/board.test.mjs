@@ -38,11 +38,8 @@ test('expired backups can be independently authorized without changing the activ
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==='reauth').length),0)
   await row.locator('[data-device=reauth]').click()
   await p.locator('[data-device=confirm]').click()
-  await p.locator('.sb-note').filter({hasText:'终端'}).waitFor()
-  assert.equal(await reads(),before)
-  assert.equal(await row.locator('[data-device=reauth]').isDisabled(),true)
-  await p.evaluate(()=>Object.assign(fixture.backups[1],{email:'authorized@example.test',status:'signed',problem:''}))
-  await p.locator('.sb-note [data-device=refresh]').click()
+  await p.locator('.sb-note').filter({hasText:'已核对目标设备'}).waitFor()
+  assert.equal(await p.evaluate(()=>fixture.calls.at(-1).preferCache),true)
   await p.locator('.sb-entry').filter({hasText:'authorized@example.test'}).waitFor()
   assert.equal(await reads(),before+1)
   assert.match(await p.locator('.sb-entry.live').textContent(),/remote@example.com/)
@@ -184,7 +181,7 @@ test('dashboard shows a recommendation, retains cards on refresh and guards agai
   await p.locator('[data-device=switch][data-id=work]').click()
   await p.locator('[data-device=confirm]').click()
   assert.match(await p.locator('.sb-entry.live').textContent(),/studio@example.com/)
-  assert.match(await advice.textContent(),/继续使用/)
+  assert.match(await advice.textContent(),/建议使用设备登录账号/)
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==='switch').length),1)
 })
 
@@ -225,13 +222,13 @@ test('all local switch entry points show the destination and billing impact befo
   const label='切换到此账号'
   const review=async(panel,from='personal@example.com',to='studio@example.com')=>{
     await panel.waitFor()
-    assert.deepEqual(await panel.locator('.sb-switch-pair small').allTextContents(),['当前账号','切换到'])
+    assert.deepEqual(await panel.locator('.sb-switch-pair small').allTextContents(),['设备登录','切换到'])
     assert.deepEqual(await panel.locator('.sb-switch-pair strong').allTextContents(),[from,to])
-    assert.match(await panel.locator('.sb-billing').textContent(),/切换生效后.*新任务.*额度.*费用.*此账号或所属工作区/)
+    assert.match(await panel.locator('.sb-billing').textContent(),/核对后台账号.*新任务.*额度.*费用.*实际使用的账号或工作区/)
     assert.match(await panel.textContent(),/正在运行的任务可能仍使用原账号/)
     assert.doesNotMatch(await panel.textContent(),/设为默认|当前默认|默认账号/)
   }
-  assert.equal(await p.locator('.sb-entry.live em').textContent(),'当前账号')
+  assert.equal(await p.locator('.sb-entry.live em').textContent(),'设备登录')
   assert.equal(await p.locator('[data-device=suggested]').textContent(),'切换到推荐账号')
   const row=p.locator('[data-device=switch][data-id=work]')
   assert.equal(await row.textContent(),label)
@@ -256,7 +253,7 @@ test('all local switch entry points show the destination and billing impact befo
   assert.equal(await p.evaluate(()=>fixture.calls.some(c=>['quickSwitch','switch','restart'].includes(c.op))),false)
 })
 
-test('remote confirmation identifies the target tool and terminal without starting a switch',async t=>{
+test('remote confirmation identifies the target tool and restart impact without starting a switch',async t=>{
   const p=await fixture(t)
   await p.evaluate(()=>{
     fixture.paired={id:'paired-slot',name:'备用 1',email:'studio@example.com',status:'signed'}
@@ -266,26 +263,41 @@ test('remote confirmation identifies the target tool and terminal without starti
   const view=p.locator('.sb-review')
   assert.deepEqual(await view.locator('.sb-switch-pair strong').allTextContents(),['remote@example.com','studio@example.com'])
   assert.match(await view.textContent(),/demo@dev-server:22 · Codex/)
-  assert.match(await view.locator('.sb-billing').textContent(),/此账号或所属工作区/)
-  assert.equal(await view.locator('[data-device=confirm]').textContent(),'到 Mac 终端确认')
+  assert.match(await view.locator('.sb-billing').textContent(),/实际使用的账号或工作区/)
+  assert.equal(await view.locator('[data-device=confirm]').textContent(),'切换并重启')
+  assert.equal(await view.locator('[data-restart]').isChecked(),true)
+  assert.match(await view.textContent(),/所有工作区.*运行中的任务会中断/)
+  await view.locator('[data-restart]').uncheck()
+  assert.equal(await view.locator('[data-device=confirm]').textContent(),'仅切换登录')
+  assert.match(await view.textContent(),/可能继续消耗原账号/)
+  assert.doesNotMatch(await view.textContent(),/终端|YES/)
   await view.locator('[data-device=cancel]').click()
   await p.locator('[data-device=kind][data-id=agy]').click()
   await p.locator('[data-device=switch]').click()
   assert.match(await view.locator('.sb-billing').textContent(),/Google 账号.*API 密钥/)
   await p.locator('.sq-trigger').click()
   await p.locator('.sq-row').nth(1).click()
-  assert.equal(await p.locator('[data-act=apply]').textContent(),'到 Mac 终端确认')
+  assert.equal(await p.locator('[data-act=apply]').textContent(),'切换并重启')
   assert.equal(await p.evaluate(()=>fixture.calls.some(c=>['quickSwitch','switch','restart','copy'].includes(c.op))),false)
 })
 
-test('a remote terminal switch waits for the user to finish before rechecking the device',async t=>{
+test('a lost remote switch reply shows no live result and permits only explicit refresh',async t=>{
   const p=await fixture(t)
-  await p.evaluate(()=>fixture.expireBackup())
+  await p.evaluate(()=>{fixture.switchOutcome='uncertain';fixture.expireBackup()})
   await p.locator('[data-device=switch][data-id=paired-slot]').click()
   const n=await p.evaluate(()=>fixture.calls.length)
   await p.locator('[data-device=confirm]').click()
   await p.locator('.sb-note [data-device=refresh]').waitFor()
-  assert.deepEqual(await p.evaluate(n=>fixture.calls.slice(n).map(c=>c.op),n),['switch'])
+  assert.deepEqual(await p.evaluate(n=>fixture.calls.slice(n).filter(c=>!c.preferCache).map(c=>c.op),n),['switch'])
+  await p.locator('.sb .sh-state').filter({hasText:'后台待核对'}).waitFor()
+  assert.equal(await p.locator('.sb-entry.live em').textContent(),'上次登录')
+  for(let i=0;i<2;i++){
+    await p.locator('.sq-trigger').click()
+    await p.locator('.sq-panel .sh-state').filter({hasText:'核对设备和后台账号'}).waitFor()
+    assert.equal(await p.locator('[data-act=reviewHost],.sq-row:enabled').count(),0)
+    await p.keyboard.press('Escape')
+  }
+  assert.deepEqual(await p.evaluate(n=>fixture.calls.slice(n).filter(c=>!c.preferCache).map(c=>c.op),n),['switch'])
   await p.locator('.sb-note [data-device=refresh]').click()
   await p.waitForFunction(()=>fixture.calls.at(-1).op==='list')
   assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==='switch').length),1)
@@ -356,7 +368,7 @@ test('expired quota drops from open views without polling the CLI or losing an u
   })
   await p.locator('.sq-trigger').click()
   const calls=await p.evaluate(()=>fixture.calls.length)
-  await p.locator('.sb-suggestion').filter({hasText:'建议继续使用'}).waitFor()
+  await p.locator('.sb-suggestion').filter({hasText:'建议使用设备登录'}).waitFor()
   assert.match(await p.locator('.sb-entry').nth(1).textContent(),/待刷新/)
   assert.match(await p.locator('.sq-row').nth(1).textContent(),/上次.*74%/)
   assert.equal(await p.locator('.sq-row').nth(1).locator('em').count(),0)
@@ -415,14 +427,14 @@ test('link requests an independent login with only an opaque account ID and sele
     await p.locator('[data-device=link][data-id=work]').click()
     await p.locator('.sb-review select').selectOption('remote-peer:demo')
     assert.equal(await p.locator('[data-device=copy],[data-device=restart],[data-device=import]').count(),0)
-    assert.match(await p.locator('.sb-review').textContent(),/独立授权相同邮箱/)
+    assert.match(await p.locator('.sb-review').textContent(),/所选邮箱独立授权/)
   }
   await pick()
   await p.locator('[data-device=cancel]').click()
   assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==='link')),false)
   await pick()
   await p.locator('[data-device=authorize]').click()
-  await p.locator('.sb-note').filter({hasText:'独立登录'}).waitFor()
+  await p.locator('.sb-note').filter({hasText:'已核对目标设备'}).waitFor()
   const calls=await p.evaluate(()=>fixture.calls.filter(c=>!['devices','list'].includes(c.op)))
   assert.equal(calls.length,1)
   assert.equal(calls[0].op,'link')
@@ -433,7 +445,7 @@ test('link requests an independent login with only an opaque account ID and sele
   await p.locator('.sb-entry.live').filter({hasText:'remote@example.com'}).waitFor()
   const last=await p.evaluate(()=>fixture.calls.at(-1))
   assert.equal(last.op,'list')
-  assert.equal(last.id,'refresh')
+  assert.equal(last.preferCache,true)
   assert.equal(last.scope,'remote-peer:demo')
 })
 
@@ -708,7 +720,7 @@ test('paired quota is manual, scoped and shared by both views with per-account r
   assert.equal((await reads()).length,1)
   await p.evaluate(()=>{fixture.accounts[1].left=10;fixture.accounts[1].windows[1].left=10})
   await p.locator('[data-act=quotaOne]').nth(1).click()
-  await p.locator('.sb-suggestion').filter({hasText:'建议继续使用当前账号'}).waitFor()
+  await p.locator('.sb-suggestion').filter({hasText:'建议使用设备登录账号'}).waitFor()
   const calls=await reads()
   assert.equal(calls.length,2)
   assert.equal(calls[1].onlyId,'one')
@@ -770,4 +782,207 @@ test('paired layout keeps both windows and all refresh controls inside narrow li
       assert.ok(await p.locator(selector).evaluateAll(ns=>ns.every(el=>el.scrollWidth<=el.clientWidth+1)),selector+' at '+width)
     }
   }
+})
+
+
+test('Host and device logins show separately and no automatic restart or polling follows a mismatch',async t=>{
+  const p=await fixture(t)
+  await p.locator('.sb .sh-state.same').waitFor()
+  assert.equal(await p.locator('[data-device=reviewHost]').count(),0)
+  await p.evaluate(()=>{
+    fixture.paired={id:'one',name:'备用 1',email:'old@example.com',revision:'a'.repeat(64)}
+    fixture.setScope('remote-peer:demo')
+  })
+  const block=p.locator('.sb .sh-state.different')
+  await block.waitFor()
+  assert.deepEqual(await block.locator('.sh-identity strong').allTextContents(),['remote@example.com','old@example.com'])
+  assert.match(await block.textContent(),/仍消耗后台账号的额度/)
+  assert.equal(await p.locator('.sb-entry.live .sb-current').count(),0)
+  assert.equal(await p.locator('.sb-entry:not(.live) .sb-auth').textContent(),'后台账号')
+  const count=()=>p.evaluate(()=>fixture.calls.length)
+  const before=await count()
+  await p.locator('[data-device=reviewHost]').click()
+  assert.match(await p.locator('.sb .sh-confirm').textContent(),/demo@dev-server:22.*remote@example.com.*old@example.com.*运行中的任务会中断/s)
+  await p.locator('.sh-controls [data-device=cancel]').click()
+  await p.locator('[data-device=privacy]').click()
+  await p.locator('[data-device=reviewHost]').click()
+  assert.doesNotMatch(await p.locator('.sb .sh-confirm').innerHTML(),/@example/)
+  await p.locator('.sh-controls [data-device=cancel]').click()
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq-panel .sh-state.different').waitFor()
+  assert.doesNotMatch(await p.locator('.sq-panel').innerHTML(),/@example/)
+  await p.locator('[data-act=reviewHost]').click()
+  assert.doesNotMatch(await p.locator('.sq-panel .sh-confirm').innerHTML(),/@example/)
+  await p.keyboard.press('Escape')
+  assert.equal(await count(),before)
+  await p.locator('[data-device=kind][data-id=agy]').click()
+  await p.locator('.sb .sh-state').waitFor({state:'detached'})
+  assert.equal(await p.locator('[data-device=reviewHost]').count(),0)
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==='reloadHost')),false)
+})
+
+test('the quick picker requires a separate review, blocks duplicates and shares the rechecked account without a quota request',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>fixture.setScope('remote-peer:demo'))
+  await p.locator('.sb .sh-state.different').waitFor()
+  await p.locator('.sq-trigger').click()
+  await p.locator('[data-act=reviewHost]').click()
+  await p.locator('[data-act=cancel]').click()
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==='reloadHost')),false)
+  await p.evaluate(()=>fixture.hold('reloadHost'))
+  await p.locator('[data-act=reviewHost]').click()
+  const before=await p.evaluate(()=>fixture.calls.length)
+  await p.locator('[data-act=confirmHost]').click()
+  await p.waitForFunction(()=>fixture.calls.at(-1)?.op==='reloadHost')
+  await p.keyboard.press('Escape')
+  await p.locator('.sq-panel[inert][aria-busy=true]').waitFor()
+  await p.evaluate(()=>fixture.release())
+  await p.locator('.sq-panel .sh-state.same').waitFor()
+  await p.locator('.sb .sh-state.same').waitFor()
+  assert.match(await p.locator('.sq-panel [role=status]').textContent(),/已重启.*一致/)
+  const calls=await p.evaluate(n=>fixture.calls.slice(n),before)
+  assert.deepEqual(calls.filter(c=>!c.preferCache).map(c=>c.op),['reloadHost'])
+  assert.equal(calls[0].scope,'remote-peer:demo')
+  assert.equal(calls[0].ticket,'authorized-restart')
+  assert.equal(await p.locator('.sb-entry.live .sb-current').textContent(),'设备登录')
+})
+
+test('uncertain restart does not leave green status or allow a second attempt until explicit recheck',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{
+    fixture.restartOutcome='uncertain'
+    fixture.host.email='remote@example.com'
+    fixture.setScope('remote-peer:demo')
+  })
+  await p.locator('.sb .sh-state.same [data-device=reviewHost]').click()
+  await p.locator('[data-device=confirmHost]').click()
+  await p.locator('.sb-note').filter({hasText:'暂勿重复重启'}).waitFor()
+  assert.equal(await p.locator('.sb .sh-state.same,[data-device=reviewHost],.sb-current').count(),0)
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq .sh-state.pending').waitFor()
+  assert.equal(await p.locator('[data-act=reviewHost]').count(),0)
+  await p.keyboard.press('Escape')
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.op==='reloadHost').length),1)
+  await p.locator('.sb-head [data-device=refresh]').click()
+  await p.locator('.sb .sh-state.same [data-device=reviewHost]').waitFor()
+})
+
+test('expired Host email is labelled historical in open views, without reading the device again',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{
+    fixture.host.email='remote@example.com'
+    fixture.host.checked=Date.now()-58400
+    fixture.setScope('remote-peer:demo')
+  })
+  await p.locator('.sb .sh-state.same').waitFor()
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq-panel .sh-state.same').waitFor()
+  const calls=await p.evaluate(()=>fixture.calls.length)
+  for(const part of ['.sb','.sq-panel']){
+    await p.locator(part+' .sh-state.cached').filter({hasText:'上次账号一致'}).waitFor()
+    assert.match(await p.locator(part+' .sh-state').textContent(),/刷新后再判断/)
+  }
+  assert.equal(await p.evaluate(()=>fixture.calls.length),calls)
+})
+
+test('long Host identities and restart confirmations fit narrow views and clear on a workspace change',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{
+    fixture.host.email='long'.repeat(40)+'@example.com'
+    fixture.setScope('remote-peer:demo')
+  })
+  await p.locator('.sb .sh-state.different').waitFor()
+  for(const width of [1060,660,375,320]){
+    await p.setViewportSize({width,height:660})
+    await p.emulateMedia({colorScheme:width%3?'dark':'light'})
+    for(const [selector,review,cancel] of [['.sb','[data-device=reviewHost]','[data-device=cancel]'],['.sq-panel','[data-act=reviewHost]','[data-act=cancel]']]){
+      if(selector==='.sq-panel')await p.locator('.sq-trigger').click()
+      const assertFit=async()=>assert.ok(await p.locator(selector).evaluate(el=>el.scrollWidth<=el.clientWidth+1),selector+' at '+width)
+      await p.locator(review).waitFor()
+      await assertFit()
+      await p.locator(review).click()
+      await assertFit()
+      await p.locator(cancel).click()
+      if(selector==='.sq-panel')await p.keyboard.press('Escape')
+    }
+  }
+  await p.locator('[data-device=reviewHost]').click()
+  await p.evaluate(()=>fixture.setScope('local'))
+  await p.locator('.sb .sh-state.same').waitFor()
+  assert.equal(await p.locator('[data-device=confirmHost],[data-device=reviewHost]').count(),0)
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==='reloadHost')),false)
+})
+
+test('a verified mismatch on an unsupported installation provides manual guidance and no restart control',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{
+    fixture.host.supported=false
+    fixture.setScope('remote-peer:demo')
+  })
+  await p.locator('.sb .sh-state.different').filter({hasText:'手动处理'}).waitFor()
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq .sh-state.different').filter({hasText:'手动处理'}).waitFor()
+  assert.equal(await p.locator('[data-device=reviewHost],[data-act=reviewHost]').count(),0)
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>c.op==='reloadHost')),false)
+})
+
+for(const surface of ['dashboard','widget'])for(const combined of [true,false])test(surface+' requests a single bound '+(combined?'switch and restart':'login-only switch'),async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{fixture.paired={id:'other',name:'备用 1',email:'studio@example.com',status:'signed'};fixture.setScope('remote-peer:demo')})
+  await p.locator('[data-device=switch]').waitFor()
+  await p.locator('.sb-head [data-device=quota]').click()
+  await p.locator('.sb-entry.live').filter({hasText:'32%'}).waitFor()
+  const quick=surface==='widget'
+  if(quick)await p.locator('.sq-trigger').click()
+  await p.locator(quick?'.sq-row:enabled':'[data-device=switch]').click()
+  const view=p.locator(quick?'.sq-panel':'.sb-review')
+  assert.ok(await view.locator('[data-restart]').isChecked())
+  if(!combined)await view.locator('[data-restart]').uncheck()
+  await view.locator(quick?'[data-act=apply]':'[data-device=confirm]').click()
+  await p.locator('.sb-entry.live').filter({hasText:'studio@example.com'}).waitFor()
+  await p.locator('.sb .sh-state.'+(combined?'same':'different')).waitFor()
+  assert.deepEqual(await p.locator('.sb-entry.live .sb-window b').allTextContents(),['86%','74%'])
+  assert.deepEqual(await p.locator('.sb-entry:not(.live) .sb-window b').allTextContents(),['32%','18%'])
+  if(quick)assert.match(await p.locator('.sq-row').first().textContent(),/studio@example.com.*86%.*74%/s)
+  assert.equal(await p.evaluate(()=>fixture.calls.filter(c=>c.id==='quota').length),1)
+  const calls=await p.evaluate(()=>fixture.calls.filter(c=>['reloadHost','switch','quickSwitch','login','quota'].includes(c.op)))
+  assert.equal(calls.length,1)
+  assert.equal(calls[0].mode,combined?'restart':'login')
+  assert.equal(calls[0].ticket,'authorized-other')
+  assert.doesNotMatch(JSON.stringify(calls),/@example|auth\.json/)
+})
+
+test('an unavailable paired restart explains the cause, stays unchecked and cannot be escalated on either surface',async t=>{
+  const p=await fixture(t)
+  await p.evaluate(()=>{
+    fixture.paired={id:'other',name:'备用 1',email:'studio@example.com',status:'signed',revision:'b'.repeat(64)}
+    Object.assign(fixture.host,{supported:false,restartReason:'NO_LAUNCHER'})
+    fixture.setScope('remote-peer:demo')
+  })
+  const reason='找不到与当前后台配套的 CodexHost 启动器'
+  await p.locator('.sb .sh-state.different').filter({hasText:reason}).waitFor()
+  await p.locator('[data-device=switch]').click()
+  const review=async(panel,selector)=>{
+    const control=panel.locator('[data-restart]')
+    assert.equal(await control.isDisabled(),true)
+    assert.equal(await control.isChecked(),false)
+    assert.equal(await panel.locator(selector).textContent(),'仅切换登录')
+    assert.ok((await panel.textContent()).includes(reason))
+    assert.match(await panel.textContent(),/本次只能切换登录/)
+  }
+  await review(p.locator('.sb-review'),'[data-device=confirm]')
+  await p.locator('[data-device=cancel]').click()
+  await p.locator('.sq-trigger').click()
+  await p.locator('.sq-panel .sh-state').filter({hasText:reason}).waitFor()
+  await p.locator('.sq-row:enabled').click()
+  await review(p.locator('.sq-panel'),'[data-act=apply]')
+  await p.locator('[data-act=cancel]').click()
+  await p.keyboard.press('Escape')
+  await p.evaluate(()=>{fixture.host.supported=true;delete fixture.host.restartReason})
+  await p.locator('.sb-head [data-device=refresh]').click()
+  await p.locator('.sb [data-device=reviewHost]').waitFor()
+  await p.locator('[data-device=switch]').click()
+  assert.ok(await p.locator('.sb-review [data-restart]').isChecked())
+  assert.equal(await p.locator('.sb-review [data-device=confirm]').textContent(),'切换并重启')
+  assert.equal(await p.evaluate(()=>fixture.calls.some(c=>['reloadHost','switch'].includes(c.op)||c.id==='quota')),false)
 })

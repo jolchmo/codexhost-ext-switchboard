@@ -1,7 +1,8 @@
 import {request as invokeTask} from '../shared/request.mjs'
 import {accountAlias, accountName, changed, setHiddenEmail} from '../shared/changes.mjs'
-import {runningNote, switchLabel, switchSummary} from '../shared/switch.mjs'
+import {switchAction,switchDetails,requestRemoteSwitch,switchLabel,switchSummary} from '../shared/switch.mjs'
 import {onExpiry, percent, stale, switchWarning} from '../shared/quota.mjs'
+import {hostState,hostStrip,hostReview,requestRestart} from '../shared/host-status.mjs'
 import {summary, statusText} from './summary.mjs'
 import {bindPosition} from '../shared/position.mjs'
 import {icon} from './icons.mjs'
@@ -23,7 +24,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
   root.replaceChildren(box)
   let scope=selected,kind=initialKind,hidden=privacy,list=[],rows=[],ticket='',panel,notice='',busy=false,serial=0
   let data,refreshing='',returnId='',pendingDevice='',failed=false,stopTimer=()=>{},closed=false,reloadAfter=false
-  const invoke=(op,params={})=>invokeTask(api,'devices',{scope,kind,op,...params})
+  const invoke=(op,params={},progress)=>invokeTask(api,'devices',{scope,kind,op,...params},progress)
   const label=s=>esc(list.find(d=>d.scope===s)?.label||'选择设备')
   const name=a=>esc(accountName(a,hidden))
   const tool=()=>kind==='codex'?'Codex':'Antigravity'
@@ -32,23 +33,20 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     const a=rows.find(r=>r.id===id)
     if(['reauth','retire'].includes(op))return recoveryReview(panel,a,label(scope),tool(),name,button)
     const from=rows.find(r=>r.primary)
-    const local=scope==='local'
+    const restart=!!panel.restart
     const link=op==='link'
     const titles={link:'添加到其他设备',switch:'切换账号',add:'添加备用账号'}
-    const details={
-      switch:`${runningNote} 共用此设备登录的应用也会受影响，原账号保留为备用。`,
-      add:'在 Mac 终端独立登录目标设备。完成后点「刷新」核对备用账号，当前登录保持不变。'
-    }
+    const details=op==='switch'?switchDetails(data,restart):'<p class="sb-impact">在浏览器中独立授权。完成后自动核对备用登录，设备当前账号不变。</p>'
     const caution=op==='switch'?switchWarning(a,data.reserve):''
     return `<div class="sb-review" role="region" aria-label="${titles[op]}"><section><h3>${titles[op]}</h3>${button('cancel','取消')}</section>
     <small>${label(scope)} · ${tool()}${link?' · '+name(a):''}</small>
     ${link?`<label>目标设备 <select aria-label="目标设备"><option value="">请选择…</option>${list.filter(x=>x.scope!==scope).map(x=>`<option value="${esc(x.scope)}" ${target===x.scope?'selected':''}>${label(x.scope)}</option>`).join('')}</select></label>
-    ${target?`<p class="sb-impact">在目标设备独立授权相同邮箱。两端当前登录不变，登录文件始终留在各自设备上。</p>
-      ${button('authorize','在目标设备独立登录','','primary')}`:''}`:`${op==='switch'?switchSummary(kind,from,a,hidden):''}<p class="sb-impact">${details[op]}</p>${caution?'<p class="sb-warning">'+esc(caution)+'</p>':''}${button('confirm',op==='switch'&&local?'确认切换':'到 Mac 终端确认','','primary')}`}</div>`
+    ${target?`<p class="sb-impact">在浏览器中用所选邮箱独立授权。两端当前登录不变，登录文件留在各自设备上。</p>
+      ${button('authorize','在目标设备独立登录','','primary')}`:''}`:`${op==='switch'?switchSummary(kind,from,a,hidden,restart):''}${details}${caution?'<p class="sb-warning">'+esc(caution)+'</p>':''}${button('confirm',op==='switch'?switchAction(data,restart):'在浏览器中授权','','primary')}`}</div>`
   }
   function recommendation(info){
     const {picked,meta,reason}=info
-    const heading=data.mode==='manual'?'手动选择账号':!picked?'暂无推荐':picked.primary?'建议继续使用当前账号':'推荐使用 '+name(picked)
+    const heading=data.mode==='manual'?'手动选择账号':!picked?'暂无推荐':picked.primary?(kind==='codex'?'建议使用设备登录账号':'建议继续使用当前账号'):'推荐使用 '+name(picked)
     const group=kind==='agy'?(data.group==='claude'?'Claude / GPT':'Gemini')+' · ':''
     const [mode,reserved,count]=info.metaParts
     const settings=icon('sliders',15)+'<span>'+group+esc(mode)+
@@ -88,13 +86,18 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     const local=scope==='local',current=rows.find(a=>a.primary)
     const unread=!!data?.unread||!!(local&&rows.length&&rows.every(a=>a.status==='unread'))
     const needMain=local&&current&&!current.email&&['missing','login'].includes(current.status)
-    const info=rows.length&&!failed&&!unread&&!needMain&&(local||ticket||busy)?summary(data):null
-    if(info)stopTimer=onExpiry(rows,draw)
+    const info=rows.length&&!failed&&!unread&&!needMain&&!data?.awaitingLogin&&(local||ticket||busy)?summary(data):null
+    if(info)stopTimer=onExpiry([...rows,...(current?.host?[current.host]:[])],draw)
+    const waitingForLogin=data?.awaitingLogin||!local&&!ticket&&!busy&&!failed&&rows.length>0
+    const check=hostState(data)
+    const verified=kind!=='codex'||!failed&&!waitingForLogin&&check.status==='same'
+    const host=hostStrip(failed&&data?{...data,failed:true}:data,hidden,{disabled:!!busy,waiting:waitingForLogin})
     const tab=(k,t)=>button('kind',t,k,kind===k?'selected':'')
     const usage=quotaColumns(rows)
     const row=(a,i)=>{
       const canSwitch=!a.primary&&a.email&&current?.email&&a.email.toLowerCase()!==current.email.toLowerCase()&&(!local||a.ticket)
       const picked=info?.picked?.id===a.id
+      const inHost=kind==='codex'&&!waitingForLogin&&!failed&&check.mismatch&&!check.old&&check.report.email.toLowerCase()===a.email?.toLowerCase()
       const backup=!local&&!a.primary
       const needsLogin=backup&&!a.email&&(a.problem==='AUTH'||a.status==='login')
       const status=needsLogin?'原邮箱无法确认 · 编号 '+a.id.slice(-6):statusText(a,local)
@@ -111,8 +114,8 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
         <div class="sb-who">
           <span class="sb-avatar tone-${i%4}" aria-hidden="true">${monogram}</span>
           <div><div class="sb-name"><strong>${name(a)}</strong>
-            ${a.primary?`<em class="sb-current">${a.email?'当前账号':'设备登录'}</em>`:needsLogin?'<em class="sb-auth">待授权</em>':picked?'<em class="sb-pick">推荐</em>':backup&&!a.email?'':'<em>备用</em>'}
-            </div>
+            ${a.primary?`<em class="${verified?'sb-current':'sb-device-login'}">${waitingForLogin||failed?'上次登录':kind==='codex'||!a.email?'设备登录':'当前账号'}</em>`:needsLogin?'<em class="sb-auth">待授权</em>':picked?'<em class="sb-pick">推荐</em>':backup&&!a.email?'':'<em>备用</em>'}
+            ${inHost?'<em class="sb-auth">后台账号</em>':''}</div>
             <small>${extra.map(esc).join(' · ')}</small>${refresh}
           </div>
         </div>
@@ -129,8 +132,11 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     }
     const loading=busy==='load'||busy==='action'
     const message=busy!=='action'?'正在核对设备和账号…':
+      busyOp==='reloadHost'?'请在 Mac 上确认。正在等待远端重启和后台账号核对结果…':
       busyOp==='retire'?'请在 Mac 上确认移出备用账号。':
-      busyOp==='reauth'?'正在打开 Mac 终端…':
+      ['add','link','reauth'].includes(busyOp)?'请在 Mac 上完成浏览器授权，或在授权窗口点「取消授权」。':
+      busyOp==='switchRestart'?'请在 Mac 上确认。正在等待切换、重启和账号核对结果…':
+      busyOp==='switch'&&!local?'请在 Mac 上确认，正在核对设备登录…':
       local&&busyOp==='switch'?'正在核对并切换本机登录…':'正在等待操作结果，请留意 Mac 上的系统窗口…'
     const devices=list.map(deviceTab).join('')
     const showReturn=scope!==active&&active!=='unknown'&&list.some(x=>x.scope===active)
@@ -145,9 +151,9 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
         toolButton('refresh','refresh',reading?'正在刷新…':'刷新')}
     </div>`
     const follow=pendingDevice&&list.some(d=>d.scope===pendingDevice)
-      ?button('checkTarget','完成后核对 '+esc(shortDeviceName(list.find(d=>d.scope===pendingDevice))),pendingDevice):''
+      ?button('checkTarget','查看 '+esc(shortDeviceName(list.find(d=>d.scope===pendingDevice))),pendingDevice):''
     const result=notice?`<div class="sb-note" role="status">${esc(notice)}${follow}${returnId?button('return','切回原账号',returnId):''}${!follow&&!local&&!busy&&!ticket&&rows.length?button('refresh','刷新登录'):''}</div>`:''
-    const waiting=`<div class="sb-wait" role="status">${icon('refresh',19)}${message}</div>`
+    const waiting=`<div class="sb-wait" role="status">${icon('refresh',19)}<span>${esc(phaseText||message)}</span></div>`
     if(scope==='unknown'){
       box.innerHTML=`<div class="sb-layout sb-start">
         <header><h1>选择设备</h1>${tools}</header>
@@ -166,6 +172,7 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
         </div>
         ${result}
         ${loading?waiting:`
+          ${panel?.op==='reviewHost'?hostReview(data,hidden,list.find(x=>x.scope===scope)?.label||'远端设备'):host}
           ${needMain?`<section class="sb-suggestion sb-neutral">
             <div class="sb-advice"><div class="sb-ring">${icon('laptop',21)}</div><div>
               <strong>${current.status==='missing'?'未找到 '+tool()+' CLI':'请先登录本机主账号'}</strong>
@@ -186,30 +193,32 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
       </div>
       <div class="sb-bottom">
         ${position.render()}
-        ${ticket&&!unread?'<small>若仍显示原账号，请在任务结束后自行重启宿主。</small>':''}
+        ${ticket&&!unread&&kind==='agy'?'<small>若仍显示原账号，请在任务结束后自行重启宿主。</small>':''}
       </div>
     </div>`
     box.querySelectorAll('button[data-device]').forEach(b=>{
       const op=b.dataset.device
       b.disabled=op!=='privacy'&&(busy==='action'||(busy&&!['device','kind'].includes(op))||
-        (!ticket&&['switch','link','confirm','authorize','reauth','retire'].includes(op))||
+        (!ticket&&['switch','link','confirm','authorize','reauth','retire','reviewHost','confirmHost'].includes(op))||
         (!local&&op==='add'&&!ticket))
     })
     const selected=box.querySelector('aside .selected')
     if(selected&&selected.parentElement.scrollWidth>selected.parentElement.clientWidth)
       selected.parentElement.scrollLeft=selected.offsetLeft-(selected.parentElement.clientWidth-selected.offsetWidth)/2
-    if(panel)box.querySelector('.sb-review')?.scrollIntoView({block:'nearest'})
+    if(panel)box.querySelector('.sb-review,.sh-confirm')?.scrollIntoView({block:'nearest'})
   }
-  let busyOp=''
+  let busyOp='',phaseText=''
   async function load({action,refresh=false,quota=false,onlyId='',message='',sync=false}={}){
     const version=++serial,requestedKind=kind,approval=ticket
+    const restart=action?.op==='reloadHost',remoteSwitch=action?.op==='switch'&&scope!=='local'
     const retain=(refresh||!!action)&&rows.length>0
     const original=rows.find(a=>a.primary)?.email
     const destination=rows.find(a=>a.id===action?.id)?.email
     let confirmed=false,unchanged=false
     returnId='';pendingDevice=''
+    phaseText=''
     busy=action?'action':retain?'refresh':'load'
-    busyOp=action?.op||(quota?'quota':'login')
+    busyOp=remoteSwitch&&action.restart?'switchRestart':action?.op||(quota?'quota':'login')
     panel=null;notice=message;refreshing=onlyId;ticket=''
     if(!retain){rows=[];data=null;failed=false}
     draw()
@@ -225,34 +234,40 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
         draw()
       }
       if(action){
-        const result=await invoke(action.op,{...action,ticket:approval})
+        const here=()=>!closed&&version===serial
+        const progress=text=>{
+          if(!here())return
+          phaseText=text
+          const field=box.querySelector('.sb-wait span')
+          if(field)field.textContent=text
+        }
+        const result=restart?await requestRestart(api,scope,kind,data,here):
+          remoteSwitch?await requestRemoteSwitch(api,scope,kind,data,action.id,action.restart,here,progress):
+          await invoke(action.op,{...action,ticket:approval},progress)
+        if(((restart||remoteSwitch)&&result.outcome!=='canceled')||result.updated&&result.updated!=='local')changed(requestedKind,root,'remoteView')
         if(result?.changed)changed(requestedKind,root)
         if(version!==serial)return
         confirmed=!!result?.confirmed
         notice=typeof result==='string'?result:result?.notice||''
-        unchanged=!!result?.unchanged
-        if(result?.interactive||(action.op==='switch'&&scope!=='local')){
-          if(action.op==='link')pendingDevice=action.target
-          changed(kind,root,'remoteView')
-          return
-        }
+        unchanged=!!result?.unchanged||!!result?.updated||remoteSwitch
+        if(action.op==='link'&&result?.updated)pendingDevice=action.target
       }
       if(scope!=='unknown'&&version===serial){
-        const preferCache=(!action||unchanged)&&!refresh
+        const preferCache=restart||(!action||unchanged)&&!refresh
         const r=await invoke('list',{id:quota?'quota':refresh&&!onlyId?'refresh':'',onlyId,preferCache,
           ...(onlyId&&scope!=='local'?{viewId:data?.viewId||''}:{})})
         if(version!==serial)return
         data=r;rows=r.accounts;ticket=r.ticket;failed=!!r.failed
         if(!sync&&(!r.remote||!preferCache))changed(kind,root,r.remote?'remoteView':'view')
-        if(confirmed&&scope==='local'&&original&&destination&&rows.find(a=>a.primary)?.email===destination&&
-           rows.some(a=>a.id===action.id&&!a.primary&&a.email===original&&a.ticket))returnId=action.id
-        if(r.cachedAt&&!notice)notice='上次读取 '+new Date(r.cachedAt).toLocaleString('zh-CN',{hour12:false})+'。'
-        if(r.notice&&(!r.remote||!rows.length||failed))notice=[notice,r.notice].filter(Boolean).join(' ')
+        if(confirmed&&!failed&&original&&destination&&rows.find(a=>a.primary)?.email===destination&&
+           rows.some(a=>a.id===action.id&&!a.primary&&a.email===original&&(a.ticket||a.canSwitch)))returnId=action.id
+        if(r.cachedAt&&!r.failed&&!notice)notice='上次读取 '+new Date(r.cachedAt).toLocaleString('zh-CN',{hour12:false})+'。'
+        if(!restart&&!remoteSwitch&&r.notice&&(!r.remote||!rows.length||failed))notice=[notice,r.notice].filter(Boolean).join(' ')
       }
     }catch(error){
       if(version===serial){
         ticket='';failed=true
-        const fallback=action?'后台连接中断。请先查看目标设备，核对操作是否完成。':'无法读取账号列表，请刷新。'
+        const fallback=remoteSwitch?'连接中断，请刷新登录核对设备和后台，暂勿重复切换。':restart?'重启回执未确认，请刷新登录核对，勿重复重启。':action?'后台连接中断。请先查看目标设备，核对操作是否完成。':'无法读取账号列表，请刷新。'
         notice=[notice,error.notice||fallback,rows.length?'当前保留上次结果，请刷新后再操作。':''].filter(Boolean).join(' ')
       }
     }finally{
@@ -279,6 +294,12 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     load({message:'本机账号或设置已更新。',sync:true})
   }
   box.onchange=e=>{
+    if(panel?.op==='switch'&&e.target.matches('[data-restart]')&&hostState(data).restart){
+      panel.restart=e.target.checked
+      draw()
+      box.querySelector('[data-restart]')?.focus({preventScroll:true})
+      return
+    }
     if(panel?.op==='link'&&e.target.tagName==='SELECT'){panel.target=e.target.value;draw()}
   }
   box.onclick=e=>{
@@ -287,18 +308,27 @@ export function devices(root,api,active,initialKind,privacy,manage,selected=acti
     const {device:op,id}=b.dataset
     if(op==='privacy')return setHiddenEmail(!hidden)
     if(op==='device'){scope=id;return load()}
-    if(op==='checkTarget'&&id===pendingDevice){scope=id;return load({refresh:true})}
+    if(op==='checkTarget'&&id===pendingDevice){scope=id;return load()}
     if(op==='kind'){kind=id;return load()}
     if(['refresh','quota','refreshOne'].includes(op))return load({refresh:true,quota:scope!=='local'&&op!=='refresh',onlyId:op==='refreshOne'?id:''})
     if(scope==='local'&&['manage','add','strategy'].includes(op))return manage(kind,hidden,op)
+    if(op==='reviewHost'){
+      if(!ticket||!hostState(data).restart)return
+      panel={op:'reviewHost'};notice='';draw();return
+    }
+    if(op==='confirmHost'){
+      if(!ticket||panel?.op!=='reviewHost'||!hostState(data).restart)return
+      return load({action:{op:'reloadHost'}})
+    }
     if(op==='confirm'||op==='authorize'){
-      if(!panel||!ticket||panel.op==='link'&&!panel.target)return
+      if(!panel||panel.op==='reviewHost'||!ticket||panel.op==='link'&&!panel.target)return
       return load({action:{...panel}})
     }
     if(op==='suggested'&&summary(data).picked?.id!==id)return draw()
     if(['switch','suggested','return'].includes(op)&&!ticket)return
     notice='';returnId='';pendingDevice=''
     panel=op==='cancel'?null:{op:['suggested','return'].includes(op)?'switch':op,id,target:''}
+    if(panel?.op==='switch'&&scope!=='local')panel.restart=hostState(data).restart
     draw()
   }
   load()

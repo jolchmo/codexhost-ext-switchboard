@@ -3,9 +3,8 @@ import assert from 'node:assert/strict'
 import {realpathSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {spawnSync} from 'node:child_process'
+import {deviceCall,googleLogin} from './fixtures/device-client.mjs'
 import {randomUUID} from 'node:crypto'
-import {program} from '../backend/device-program.mjs'
 import {deviceManager,hash} from '../backend/remote.mjs'
 
 test('remote enrollment, identity checks, cancel, switch, revert and refusal to restart in isolated HOME',t=>{
@@ -19,12 +18,13 @@ test('remote enrollment, identity checks, cancel, switch, revert and refusal to 
   writeFileSync(home+'/'+login,'a@test.invalid',{mode:0o600})
   writeFileSync(home+'/.local/bin/agy',`#!/bin/sh
 if [ "$2" = "--no-browser" ]; then
+  ${googleLogin}
   mkdir -p "$HOME/.gemini/antigravity-cli"
   echo b@test.invalid > "$HOME/${login}"
 else
   echo "Signed in as $(cat "$HOME/${login}") (Google OAuth)"
 fi`,{mode:0o700})
-  const call=(op,to='b',from='a',yes='YES',peer=node)=>spawnSync('python3',['-c',program,peer,'agy',op,slot,hash(to+'@test.invalid'),hash(from+'@test.invalid')],{env:{HOME:home,PATH:process.env.PATH},encoding:'utf8',input:yes+'\n',timeout:8000})
+  const call=(op,to='b',from='a',yes='YES',peer=node)=>deviceCall([peer,'agy',op,slot,hash(to+'@test.invalid'),hash(from+'@test.invalid')],{env:{HOME:home,PATH:process.env.PATH},encoding:'utf8',input:op==='switch'&&yes==='YES'?JSON.stringify({mode:'login',slot,revision:JSON.parse(call('list').stdout)[1]?.revision})+'\n':'',timeout:8000})
   const rows=()=>JSON.parse(call('list').stdout).map(a=>a.email)
   assert.notEqual(call('list','b','a','YES',randomUUID()).status,0)
   assert.notEqual(call('login','c').status,0)

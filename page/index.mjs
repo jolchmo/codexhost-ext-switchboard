@@ -2,13 +2,14 @@ import {request as invokeTask} from '../shared/request.mjs'
 import {accountAlias, accountName, changed, hiddenEmail, listen, setHiddenEmail} from '../shared/changes.mjs'
 import {runningNote, switchLabel, switchSummary} from '../shared/switch.mjs'
 import {choose, onExpiry, stale, switchWarning} from '../shared/quota.mjs'
+import {hostStrip,hostState} from '../shared/host-status.mjs'
 import {devices} from './devices.mjs'
 import {watchScope} from '../shared/scope.mjs'
 import {icon} from './icons.mjs'
 import {quotaColumns} from './usage.mjs'
 const labels={unread:'尚未读取',signed:'已登录',pending:'待验证',ready:'可用',login:'待登录',empty:'额度耗尽',unknown:'额度未知',missing:'缺少 CLI'}
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';')
-const modes=[['balance','余量优先','推荐剩余额度最高的账号'],['priority','按顺序推荐','按列表顺序跳过余量不足的账号'],['manual','手动选择','只显示当前账号与各账号额度']]
+const modes=[['balance','余量优先','推荐剩余额度最高的账号'],['priority','按顺序推荐','按列表顺序跳过余量不足的账号'],['manual','手动选择','只显示设备登录与各账号额度']]
 export function mount(root,api){
   let hidden=hiddenEmail()
   let board,stopTimer=()=>{},reloadAfter=false
@@ -29,8 +30,9 @@ export function mount(root,api){
     const {mode,accounts,group,reserve,notice}=data
     const picked=choose(accounts.filter(row=>row.primary||row.ticket),mode,reserve)
     const next=picked?.id,usage=quotaColumns(accounts)
-    if(!form)stopTimer=onExpiry(accounts,draw)
+    if(!form)stopTimer=onExpiry([...accounts,...accounts.map(a=>a.host).filter(Boolean)],draw)
     const current=accounts.find(a=>a.primary)
+    const aligned=kind!=='codex'||hostState(data).status==='same'
     const target=accounts.find(a=>a.ticket&&a.id===confirmId)
     const name=kind==='codex'?'Codex':'Antigravity'
     el.innerHTML=`
@@ -40,7 +42,8 @@ export function mount(root,api){
       <nav>${btn('kind','Codex','codex',kind==='codex'?'selected':'')}${btn('kind','Antigravity','agy',kind==='agy'?'selected':'')}
         ${kind==='agy'?'<select aria-label="额度组" data-op="group"><option value="gemini">Gemini 模型组</option><option value="claude" '+(group==='claude'?'selected':'')+'>Claude / GPT 模型组</option></select>':''}
       </nav>
-      ${target?`<div class="sb-switch-review" role="alert">
+      ${hostStrip(data,hidden)}
+      ${target?`<div class="sb-switch-review"  role="alert">
         <h3>切换本机 ${name} 账号</h3>
         ${switchSummary(kind,current,target,hidden)}
         ${switchWarning(target,reserve)?'<p class="sb-warning">'+esc(switchWarning(target,reserve))+'</p>':''}
@@ -54,13 +57,13 @@ export function mount(root,api){
         <div class="sb-modes">${modes.map(([v,t,desc])=>btn('mode','<b>'+t+'</b><small>'+desc+'</small>',v,v===mode?'selected':'')).join('')}</div>
         <div class="sb-line"><label>保留额度 <select data-op="reserve">${[0,5,10,20].map(r=>'<option '+(reserve===r?'selected':'')+' value="'+r+'">'+r+'%</option>').join('')}</select></label><small>两种工具共用保留线，只有余量高于保留线才会推荐。</small></div>
       </div>`:''}
-      ${form&&!form.id?'<small class="sb-enroll">先填写备注，再点「登录」在 Mac 终端独立授权。完成后刷新额度，当前账号保持不变。</small>':''}
+      ${form&&!form.id?'<small class="sb-enroll">先填写备注，再点「登录」在浏览器中独立授权。登录后按需刷新额度，当前账号保持不变。</small>':''}
       ${form?'<form><input required maxlength="36" aria-label="账号备注" placeholder="账号备注，例如 工作账号" value="'+esc(form.name)+'"><button class="primary">保存</button>'+btn('cancel','取消')+'</form>':''}
       <div class="sb-table">${accounts.map((a,i)=>`
         <article class="${a.primary?'sb-active':''}">
           <div class="sb-flex"><span class="sb-num">${String(i+1).padStart(2,'0')}</span>
           <div class="sb-identity">
-            <b>${esc(identity(a))}</b> ${a.primary?'<em>'+(a.email?'当前账号':'本机登录')+'</em>':a.id===next?'<em>推荐</em>':''}
+            <b>${esc(identity(a))}</b> ${a.primary?(aligned?'<em>':'<em class="sb-device-login">')+(kind==='codex'?'设备登录':a.email?'当前账号':'本机登录')+'</em>':a.id===next?'<em>推荐</em>':''}
             <small>${[a.email&&!hidden&&a.name!=='本机主账号'?accountAlias(a):'',a.plan?.toUpperCase(),a.online?'请手动关闭旧实例':'',stale(a)?'待刷新':labels[a.status],a.paused&&!a.pending?'暂停推荐':''].filter(Boolean).map(esc).join(' · ')}</small>
           </div></div>
           <div class="sb-bars ${stale(a)?'sb-old':''}">
@@ -73,7 +76,7 @@ export function mount(root,api){
               ${!a.primary?btn('login','官方登录',a.id,'',!!a.online)+btn('forget','移出列表',a.id,'danger',!!a.online):''}</div></details>
           </div>
         </article>`).join('')}</div>
-      <footer>当前账号以本机 CLI 的登录状态为准。切换不会重启 CodexHost。若仍显示原账号，请等任务结束后重启并核对登录，再新建对话。<br>新旧账号均需登录并能识别邮箱。保留额度仅用于推荐。</footer>`
+      <footer>${kind==='codex'?'设备登录来自本机 CLI，后台账号由 CodexHost 报告。这里只比较邮箱，无法核实单次计费。若仍显示原账号，请等任务结束后手动重启本机后台并核对。':'切换后请核对 Antigravity 显示的账号。'}<br>新旧账号均需登录并能识别邮箱。保留额度仅用于推荐。</footer>`
     el.querySelectorAll('.sb-refresh').forEach(b=>{
       b.title='仅刷新此账号的额度'
       b.setAttribute('aria-label','刷新账号 '+identity(accounts.find(a=>a.id===b.dataset.id))+' 的额度')
@@ -89,7 +92,7 @@ export function mount(root,api){
     busy=true
     el.inert=true
     const msg=document.createElement('div')
-    msg.className='sb-loading';msg.textContent=op==='switch'?'正在核对并切换本机登录…':'正在同步账号…'
+    msg.className='sb-loading';msg.textContent=op==='login'?'请在浏览器中完成独立登录，授权结束后自动核对…':op==='switch'?'正在核对并切换本机登录…':'正在同步账号…'
     if(op==='refreshOne'){
       const button=[...el.querySelectorAll('.sb-refresh')].find(b=>b.dataset.id===id)
       if(button)button.innerHTML=icon('refresh',12)+'刷新中…'
@@ -156,8 +159,8 @@ export function mount(root,api){
       review.setAttribute('role','region')
       review.setAttribute('aria-label','独立登录')
       review.innerHTML='<section><h3>独立登录</h3>'+btn('cancel','取消')+'</section>'+
-        '<p class="sb-impact">在 Mac 终端登录 '+(kind==='codex'?'Codex':'Antigravity')+'，仅更新「'+esc(identity(item))+'」的备用登录。原有备用登录可能被替换，当前账号保持不变。</p>'+
-        btn('loginNow','打开 Mac 终端',id,'primary')
+        '<p class="sb-impact">在浏览器中登录 '+(kind==='codex'?'Codex':'Antigravity')+'，仅更新「'+esc(identity(item))+'」的备用登录。原有备用登录可能被替换，当前账号保持不变。</p>'+
+        btn('loginNow','在浏览器中授权',id,'primary')
       el.querySelector('.sb-login-review')?.remove()
       section.querySelector('details')?.removeAttribute('open')
       section.append(review)

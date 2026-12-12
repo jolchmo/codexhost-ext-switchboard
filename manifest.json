@@ -1,18 +1,18 @@
 {
   "manifestVersion": 2,
   "id": "account-switchboard",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "name": {
     "zh-CN": "账号调度台",
     "en": "Account Switchboard"
   },
   "description": {
-    "zh-CN": "在 Mac 上查看本机和配对设备的 Codex、Antigravity 剩余额度，根据推荐手动切换账号。每台设备独立授权。",
-    "en": "Compare Codex and Antigravity quotas on your Mac and paired devices. Review recommendations, confirm switches and sign in separately on each device."
+    "zh-CN": "在 Mac 上比较本机和配对设备的 Codex 与 Antigravity 额度。切换远端 Codex 登录时，可在确认后重启共享后台并核对账号。",
+    "en": "Compare local and paired Codex and Antigravity quotas on Mac. After confirmation, switch a remote Codex login, restart its Host and verify the account."
   },
   "details": {
-    "zh-CN": "## 在 Mac 上开始使用\n\n需要 macOS 主机和相应的官方 CLI。打开调度台后点「刷新额度」读取登录和额度。添加备用账号时，在 Mac 终端完成官方登录，再回到调度台刷新。仅支持文件登录。\n\n## 日常切换\n\n快捷面板默认在输入框下方，也可放在窗口右侧。主页面和面板共用内存缓存。点击更新时间可刷新单个账号。额度过期后会退出推荐，确认切换时会重新核对双方身份。\n\n切换会影响共用该登录的应用。请先结束相关任务，确认新账号和计费归属，再开始新任务。必要时自行重启宿主。\n\n## 配对设备\n\n仅使用已经配对的密钥 SSH 连接。点「刷新额度」查看这台设备各账号的 5 小时和每周剩余量、重置时间及推荐。实际显示的周期取决于官方 CLI。点「刷新登录」只核对身份。打开页面、切换设备和额度到期时均不发起 SSH 查询。添加账号或重新授权时在终端独立登录。跨设备不传送登录文件。移出列表会保留设备上的文件。",
-    "en": "## Get started on Mac\n\nRequires a macOS host and the official CLI for each tool you use. Refresh to read sign-ins and quotas. Add a backup, sign in through Terminal, then refresh again. File-based logins only.\n\n## Switching\n\nThe shortcut sits below the composer or at the right edge. Both views share an in-memory cache. Refresh one account by selecting its timestamp. Expired quotas are excluded from recommendations. Both identities are checked again before switching.\n\nOther applications sharing this login may be affected. Finish active work, check the new account and billing context, and restart the host yourself if needed.\n\n## Paired devices\n\nOnly existing key-based SSH pairings are supported. Refresh quotas for the selected device to compare 5-hour and weekly availability, reset times and recommendations, where supported by the CLI. Refresh sign-ins to check identities only. Opening the panel, selecting a device and cache expiry do not initiate SSH queries. Add or reauthorize a backup by signing in directly on that device through Terminal. No login files are transferred. Removing an entry preserves its files."
+    "zh-CN": "## 在浏览器中独立授权\n\n点「添加账号」或「添加到其他设备」。远端 Codex 登录时，在 Mac 上打开的官方授权页输入系统窗口里的设备码。完成后窗口自动关闭。登录文件留在各自设备上。\n\n## 切换并重启\n\n先结束目标设备上所有工作区的任务。选「切换到此账号」，核对两个账号和设备。支持重启时默认勾选「切换后重启远端 CodexHost」，可取消勾选，仅更新设备登录。点「切换并重启」，再在 Mac 系统弹窗确认。重启会中断任务，插件不会自动判断是否空闲。\n\n## 核对后台账号\n\n设备登录和后台账号可能不同。如果已经换过登录，先点「刷新登录」。仍不一致时，结束远端任务，点「重启远端后台…」并在 Mac 上确认。核对一致后再开始新任务。这只能核对邮箱，无法确认单次扣费或区分同邮箱下的组织。若回执不完整，先点「刷新登录」，请勿重复操作。\n\n## 日常使用\n\n需要 macOS 主机、官方 CLI 和文件登录。仅使用已配对的密钥 SSH 设备，重启限可验证的标准远端安装。本机后台需手动重启。主页面和快捷面板共用缓存，按需刷新额度。",
+    "en": "## Sign in through the browser\n\nAdd an account on a paired device or select an existing account and sign in separately there. Enter the Codex device code shown on the Mac in the official browser page. The prompt closes on completion. Each device keeps its own login files.\n\n## Switch and restart\n\nFinish all work on the device first. Restarting the shared CodexHost interrupts running tasks. On supported installations this option starts checked. Clear it to change only the device login. Review the device and accounts in the extension and confirm in the Mac dialog. The extension cannot check whether every workspace is idle.\n\n## Verify the result\n\nThe running Host can retain the prior account. If you already switched, refresh sign-ins first. If the emails differ, finish active work, restart the remote Host from the panel and confirm on the Mac. Check the two emails before starting new tasks. A match cannot establish billing or distinguish organizations using the same email. Refresh sign-ins after an incomplete response before retrying.\n\n## Requirements\n\nUse a macOS host, official CLIs and file-based sign-ins. Restart is limited to verified standard installations on key-paired SSH devices. Restart the local Host manually. The dashboard and picker share the same cache. Refresh quotas on demand."
   },
   "categories": [
     "workflow",

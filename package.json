@@ -1,6 +1,6 @@
 {
   "name": "codexhost-ext-switchboard",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -9,7 +9,8 @@
     "test:host": "TMPDIR=/private/tmp node tests/host/smoke.mjs",
     "preview": "node scripts/preview.mjs",
     "pack": "node scripts/build.mjs",
-    "install:local": "node scripts/install-local.mjs"
+    "install:local": "node scripts/install-local.mjs",
+    "test:native": "TMPDIR=/private/tmp node tests/host/native-restart.mjs"
   },
   "devDependencies": {
     "esbuild": "~0.25.12",

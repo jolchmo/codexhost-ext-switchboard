@@ -63,8 +63,10 @@ export function pairedViews(snapshots,settings,probe,currentPeer){
     // nested quota so its login refresh cannot give an old limit a new date.
     const accounts=view.accounts.map(({quota,checked,...row})=>quota?{...row,...quota}:row)
     if(cached)base.cachedAt=view.checked
-    if(view.failed)notice=(notice||'上次读取失败。')+' 已保留上次结果，请刷新后再操作。'
+    if(view.awaitingLogin)notice=notice||'设备状态待核对，请刷新登录后再操作。'
+    else if(view.failed)notice=(notice||'上次读取失败。')+' 已保留上次结果，请刷新后再操作。'
     return {...base,...view,accounts,notice}
   }
-  return {list,snapshot}
+  const reading=(scope,kind)=>inFlight.has(JSON.stringify([scope,kind]))
+  return {list,snapshot,reading}
 }
