@@ -1,0 +1,47 @@
+.sq{--ink:var(--cx-page-text,#172337);--paper:var(--cx-page-surface,#fff);--line:var(--cx-page-border,#dce1e9);--blue:var(--cx-page-accent,#2662d9);--muted:var(--cx-page-text-muted,#717986);position:fixed;right:0;top:46%;z-index:50;color:var(--ink);pointer-events:none;font:13px/1.5 system-ui,sans-serif}
+.sq *{box-sizing:border-box}
+.sq button{border:0;background:none;color:inherit;font:inherit;cursor:pointer;padding:5px 8px;border-radius:7px}
+.sq button:hover:not(:disabled),.sq nav [aria-pressed=true]{background:color-mix(in srgb,var(--blue) 10%,var(--paper));color:var(--blue)}
+.sq button:disabled{cursor:default}
+.sq .sq-trigger,.sq-panel{pointer-events:auto;-webkit-app-region:no-drag}
+.sq .sq-trigger{display:grid;place-items:center;color:var(--muted);width:34px;height:34px;padding:0;margin-right:13px;border-radius:9px;transition:color .12s ease,background-color .12s ease}
+.sq .sq-trigger:is(:hover:not(:disabled),[aria-expanded=true]){color:var(--ink);background:color-mix(in srgb,var(--ink) 7%,transparent)}
+.sq .sq-trigger svg{display:block;pointer-events:none}
+@media(prefers-reduced-motion:reduce){.sq .sq-trigger{transition:none}}
+.sq-panel{position:absolute;right:53px;top:50%;transform:translateY(-50%);width:min(340px,calc(100vw - 61px));max-height:80vh;overflow:auto;overscroll-behavior:contain;border-radius:14px;padding:12px;background:var(--paper);border:1px solid var(--line);box-shadow:0 4px 20px #10182c1a}
+.sq-docked .sq-panel{position:fixed;transform:none;right:auto;left:var(--sq-left);top:var(--sq-top);bottom:var(--sq-bottom);width:min(340px,calc(100vw - 16px));max-height:var(--sq-height)}
+.sq header,.sq nav,.sq footer,.sq .sq-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.sq header{font-size:14px;padding-left:6px}
+.sq nav{padding:3px;border-radius:9px;border:1px solid var(--line);margin:7px 0}
+.sq nav button{flex:1}
+.sq small,.sq p{color:var(--muted);font-size:12px}
+.sq .sq-row{width:100%;padding:10px 6px;text-align:left}
+.sq .sq-row span,.sq-confirm{overflow-wrap:anywhere}
+.sq .sq-row small{white-space:nowrap}
+.sq .sq-row:enabled small,.sq footer button{color:var(--blue)}
+.sq-confirm{padding:9px 4px 0}
+.sq footer{border-top:1px solid var(--line);padding:9px 2px 0;margin-top:6px}
+.sq footer .sq-ok{background:var(--blue);color:white}
+.sq .sq-quota,.sq .sq-row:enabled .sq-quota{display:block;font-size:11px;margin-top:3px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:normal}
+.sq .sq-row span{min-width:0}
+.sq button:focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+.sq .sq-warning{color:var(--cx-page-danger,#bd4e24)}
+.sq .sq-row em{display:inline-block;font:600 11px system-ui;color:var(--blue);margin-right:6px;border-radius:6px;padding:3px 6px;background:color-mix(in srgb,var(--blue) 10%,var(--paper))}
+.sq footer>div{display:flex;flex-wrap:wrap;justify-content:flex-end}
+.sq .sq-time{font-size:11px;font-variant-numeric:tabular-nums}
+.sq footer button:disabled{color:var(--muted);opacity:.7}
+.sq .sb-position{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;padding:5px 2px 0;color:var(--muted);font-size:12px}
+.sq .sb-position>div{display:flex;padding:2px;background:color-mix(in srgb,var(--ink) 5%,transparent);border-radius:8px}
+.sq .sb-position button{padding:4px 9px;border-radius:6px}
+.sq .sb-position [aria-pressed=true]{color:var(--ink);background:var(--paper);box-shadow:0 1px 3px #0001}
+.sq .sb-position small{display:none}
+.sq:not(.sq-docked) .sb-position:has([data-position=composer][aria-pressed=true]) small{display:block;width:100%;font-size:11px}
+.sq .sq-row .sq-quota.sq-old{color:var(--muted);font-style:italic}
+.sq .sq-time,.sq footer button{white-space:nowrap}
+.sq .sq-row small:last-child{flex-shrink:0}
+@media(max-width:370px){.sq footer{flex-wrap:wrap}.sq .sq-row em{display:block;margin:0 0 4px}}
+.sq .sb-switch-pair{display:grid;gap:6px}
+.sq .sb-switch-pair>span{display:none}
+.sq .sb-switch-pair>div{display:grid;grid-template-columns:56px minmax(0,1fr);gap:4px;align-items:baseline}
+.sq .sb-switch-pair>div:last-child strong{color:var(--blue)}
+.sq .sb-billing{color:var(--ink);margin:10px 0 5px;line-height:1.65}

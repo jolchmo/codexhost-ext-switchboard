@@ -1,0 +1,6 @@
+/* Only style our own in-flow contribution to the composer footer. */
+.switchboard-quick-slot{display:inline-flex;align-items:center;justify-content:center;flex:0 0 24px;width:24px;height:22px;align-self:center}
+.switchboard-quick-slot .sq-trigger{display:grid;place-items:center;box-sizing:border-box;width:24px;height:24px;min-width:0;padding:0;margin:0;border:0;border-radius:7px;background:transparent;color:var(--remu-ink-2,var(--dsw-alias-label-secondary,inherit));box-shadow:none;cursor:pointer;-webkit-app-region:no-drag}
+.switchboard-quick-slot .sq-trigger:hover,.switchboard-quick-slot .sq-trigger[aria-expanded=true]{background:color-mix(in srgb,currentColor 9%,transparent);color:var(--remu-ink,var(--dsw-alias-label-primary,inherit))}
+.switchboard-quick-slot .sq-trigger:focus-visible{outline:2px solid var(--dsw-alias-label-link,currentColor);outline-offset:1px}
+.switchboard-quick-slot .sq-trigger svg{display:block;pointer-events:none}

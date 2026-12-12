@@ -1,0 +1,24 @@
+{
+  "name": "codexhost-ext-switchboard",
+  "version": "0.9.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "test:ui": "node --test tests/browser/*.test.mjs",
+    "test:host": "TMPDIR=/private/tmp node tests/host/smoke.mjs",
+    "preview": "node scripts/preview.mjs",
+    "pack": "node scripts/build.mjs",
+    "install:local": "node scripts/install-local.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "~0.25.12",
+    "playwright-core": "1.65.2"
+  },
+  "author": "jolchmo",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jolchmo/codexhost-ext-switchboard.git"
+  }
+}
